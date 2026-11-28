@@ -119,6 +119,16 @@ impl Spectrum {
         (s / (b - a + 1) as f32).sqrt()
     }
 
+    /// Potência linear média da faixa 30–160 Hz (para o detector de drop: em dB
+    /// lineares o kick se destaca de um ruído espalhado pelo espectro todo).
+    pub fn bass_power(&self) -> f32 {
+        let ny = self.sample_rate / 2.0;
+        let n = BINS as f32;
+        let a = ((30.0 / ny * n).floor() as usize).max(1);
+        let b = ((160.0 / ny * n).ceil() as usize).min(BINS - 1);
+        self.smooth[a..=b].iter().map(|v| v * v).sum::<f32>() / (b - a + 1) as f32
+    }
+
     /// As quatro faixas do Pulso: grave, médio, agudo, caixa.
     pub fn raw4(&self) -> [f32; 4] {
         [self.band(30.0, 160.0), self.band(160.0, 2500.0), self.band(2500.0, 14000.0), self.band(1500.0, 6000.0)]
@@ -137,6 +147,7 @@ pub struct Dsp {
     last_sn: f64,
     intervals: [f32; 16],
     n_int: usize,
+    drop: crate::drop::DropDetector,
     pub sig: Signals,
 }
 
@@ -153,6 +164,7 @@ impl Default for Dsp {
             last_sn: -10.0,
             intervals: [0.0; 16],
             n_int: 0,
+            drop: crate::drop::DropDetector::default(),
             sig: Signals::default(),
         }
     }
@@ -161,6 +173,13 @@ impl Default for Dsp {
 impl Dsp {
     /// Um passo da análise com as bandas brutas `raw` (grave, médio, agudo, caixa).
     pub fn step(&mut self, raw: [f32; 4], dt: f32, t: f64, sens: [f32; 3]) {
+        self.step_with_power(raw, -1.0, dt, t, sens)
+    }
+
+    /// Como `step`, com a potência linear do grave para o detector de drop
+    /// (`bass_pow` < 0: sem espectro, como na demonstração, usa o grave bruto).
+    pub fn step_with_power(&mut self, raw: [f32; 4], bass_pow: f32, dt: f32, t: f64, sens: [f32; 3]) {
+        let bass_pow = if bass_pow < 0.0 { (raw[0] * 0.03).powi(2) } else { bass_pow };
         let s = &mut self.sig;
         s.t = t;
         s.raw = raw[0].max(raw[1]).max(raw[2]);
@@ -179,6 +198,7 @@ impl Dsp {
         s.high = self.env[2];
 
         // kick
+        let beats_before = s.beat_count;
         let b = raw[0];
         self.avg_b += (b - self.avg_b) * (1.0 - (-dt / 0.45).exp());
         if b > self.avg_b * 1.3 + 0.02 && b > 0.08 && b > self.prev_b && t - self.last_beat > 0.27 {
@@ -218,6 +238,12 @@ impl Dsp {
 
         s.beat *= (-dt / 0.12).exp();
         s.sn *= (-dt / 0.1).exp();
+
+        // build-up e drop
+        let kicked = s.beat_count != beats_before;
+        self.drop.step(raw, bass_pow, dt, kicked, s.sn_count);
+        s.tension = self.drop.tension;
+        s.drops = self.drop.drops;
     }
 }
 
@@ -258,7 +284,7 @@ mod tests {
         for s in samples {
             n += 1;
             if sp.push(s) {
-                dsp.step(sp.raw4(), dt, n as f64 / SR as f64, [1.0; 3]);
+                dsp.step_with_power(sp.raw4(), sp.bass_power(), dt, n as f64 / SR as f64, [1.0; 3]);
                 hist.push(dsp.sig);
             }
         }
@@ -342,6 +368,68 @@ mod tests {
         let lat = (first.t - 1.0) * 1000.0;
         eprintln!("latência da detecção do kick: {lat:.1} ms");
         assert!(lat < 20.0, "latência da detecção {lat:.1} ms");
+    }
+
+    /// Faixa sintética: kick + hat, breakdown com riser e rolo de caixa, drop.
+    fn faixa_com_drop() -> impl Iterator<Item = f32> {
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let period = 60.0 / 128.0;
+        (0..(30.0 * SR) as usize).map(move |i| {
+            let t = i as f32 / SR;
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let noise = (rng >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+            let ph = t % period;
+            let kick_env = 0.8 * (-ph * 9.0).exp();
+            let kick = kick_env * (std::f32::consts::TAU * (50.0 + 60.0 * (-ph * 30.0).exp()) * ph).sin();
+            let hat_ph = (t + period / 2.0) % period;
+            let hat = 0.15 * (-hat_ph * 40.0).exp() * noise;
+            let breakdown = (16.0..24.0).contains(&t);
+            if breakdown {
+                let k = (t - 16.0) / 8.0;
+                let roll_period = period / (1.0 + 3.0 * k).floor().max(1.0); // caixa acelerando
+                let sn = 0.3 * (-(t % roll_period) * 25.0).exp() * noise;
+                0.05 * (1.0 + 5.0 * k) * noise + sn + hat
+            } else {
+                kick + hat
+            }
+        })
+    }
+
+    #[test]
+    #[ignore]
+    fn diag_bandas_da_faixa() {
+        let mut sp = Spectrum::new(SR);
+        let mut acc = [[0f32; 4]; 4];
+        let mut n = [0f32; 4];
+        for (i, s) in faixa_com_drop().enumerate() {
+            if sp.push(s) {
+                let t = i as f32 / SR;
+                let seg = if t < 16.0 { 0 } else if t < 20.0 { 1 } else if t < 24.0 { 2 } else { 3 };
+                let r = sp.raw4();
+                for k in 0..4 {
+                    acc[seg][k] += r[k];
+                }
+                n[seg] += 1.0;
+            }
+        }
+        for s in 0..4 {
+            eprintln!("segmento {s}: {:?}", acc[s].map(|x| x / n[s]));
+        }
+    }
+
+    #[test]
+    fn drop_de_ponta_a_ponta_pelo_fft() {
+        let (_, dsp, hist) = run(faixa_com_drop());
+        assert_eq!(dsp.sig.drops, 1, "um drop só");
+        let first = hist.iter().find(|s| s.drops > 0).unwrap();
+        eprintln!("drop acusado {:.0} ms depois do kick voltar; tensão máxima {:.2}", (first.t - 24.0) * 1000.0, hist.iter().map(|s| s.tension).fold(0.0, f32::max));
+        assert!(first.t >= 24.0 && first.t < 24.25, "drop em {:.3} s (kick volta em 24 s)", first.t);
+        let peak = hist.iter().filter(|s| s.t > 16.0 && s.t < 24.0).map(|s| s.tension).fold(0.0, f32::max);
+        assert!(peak > 0.5, "tensão máxima no build-up {peak}");
+        let before = hist.iter().filter(|s| s.t < 16.0).map(|s| s.tension).fold(0.0, f32::max);
+        assert!(before < 0.05, "sem tensão antes do breakdown ({before})");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::vis::Vis;
 use anyhow::{Context, Result};
 use pulso_audio::{AudioEngine, AudioStatus, DeviceInfo, DeviceKind, Source};
 use pulso_core::transition::{next_theme, Transitions};
+use pulso_link::{Link, LinkInfo};
 use pulso_midi::{Controller, Effect, MidiIn};
 use pulso_core::{hex_rgb, Params, Signals, ThemeId, ORDER};
 use pulso_render::{Frame, Renderer, TrFrame};
@@ -174,6 +175,10 @@ pub struct App {
     vis: Vis,
     tr: Transitions,
     midi: MidiIn,
+    link: Link,
+    li: LinkInfo,
+    last_link_beat: Option<i64>,
+    last_drops: Option<u32>,
     ctl: Controller,
     xf: Xf,
     show_map: bool,
@@ -225,6 +230,10 @@ impl App {
             vis: Vis::default(),
             tr: Transitions::default(),
             midi: MidiIn::new(),
+            link: Link::new(),
+            li: LinkInfo::default(),
+            last_link_beat: None,
+            last_drops: None,
             ctl,
             xf: Xf { active: false, v: 0.5, mode: 0, a: ThemeId::Xerox, a_params: Default::default() },
             show_map: false,
@@ -434,6 +443,33 @@ impl App {
                 }
             }
             Effect::Learned => self.save_learned(),
+        }
+    }
+
+    /// Build-up e drop detectados no áudio: a tensão fecha a imagem (como cortar o
+    /// grave no EQ) e o drop explode; opcionalmente troca de tema com queima de flash.
+    fn apply_drop(&mut self) {
+        let d = &self.p.drop_fx;
+        let last = self.last_drops.replace(self.sig.drops);
+        if !d.enabled {
+            return;
+        }
+        let k = d.strength.clamp(0.0, 1.5);
+        let ms = &mut self.ctl.ms;
+        ms.tens = ms.tens.max(self.sig.tension * 0.85 * k.min(1.0));
+        if last.is_some_and(|l| l != self.sig.drops) {
+            ms.boom = ms.boom.max(k.min(1.0));
+            ms.hit = ms.hit.max(0.6 * k.min(1.0));
+            self.ctl.beat_boost = 1.0;
+            self.sig.beat = 1.0;
+            log::info!("drop detectado ({})", self.sig.drops);
+            if d.theme_on_drop && !self.xf.active {
+                let next = next_theme(self.p.theme_id(), 1);
+                let saved = std::mem::replace(&mut self.p.tr_mode, "0".into()); // queima de flash
+                self.tr.start(&mut self.p, next, false, self.sig.bpm);
+                self.p.tr_mode = saved;
+                self.dirty = true;
+            }
         }
     }
 
@@ -648,21 +684,49 @@ impl App {
         self.ctl.effects.clear();
 
         self.sig = self.audio.signals();
-        self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
-        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale);
-        for _ in 0..beats {
-            self.tr.on_beat(&mut self.p, self.sig.bpm, self.xf.active);
+
+        // Ableton Link: BPM e grade de batidas da sessão (Rekordbox); sem ninguém
+        // na sessão, tudo volta para o kick e o BPM detectados no áudio
+        self.link.set_enabled(self.p.link.enabled);
+        self.link.latency_us = (self.p.link.latency_ms * 1000.0) as i64;
+        self.li = self.link.poll();
+        let link_on = self.li.active();
+        if link_on {
+            self.sig.bpm = self.li.bpm as f32;
         }
-        self.tr.tick(dt);
+        self.ctl.link_beat = link_on.then_some(self.li.beat);
+
+        self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
+        self.apply_drop();
+        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale);
+        if link_on {
+            let bi = self.li.beat.floor() as i64;
+            match self.last_link_beat {
+                Some(last) if bi > last && bi - last <= 8 => {
+                    for b in last + 1..=bi {
+                        self.tr.on_link_beat(&mut self.p, self.sig.bpm, self.xf.active, b, self.link.quantum as i64);
+                    }
+                }
+                _ => {} // primeira leitura ou a grade pulou (troca de tempo): só ressincroniza
+            }
+            self.last_link_beat = Some(bi);
+        } else {
+            self.last_link_beat = None;
+            for _ in 0..beats {
+                self.tr.on_beat(&mut self.p, self.sig.bpm, self.xf.active);
+            }
+        }
+        self.tr.tick_link(dt, link_on.then_some(self.li.beat));
         if self.p.theme_id() != theme_before {
             self.dirty = true;
             if self.tr.active {
                 log::info!(
-                    "transição {} → {}: {} ({:.2} s)",
+                    "transição {} → {}: {} ({:.2} s){}",
                     theme_before.key(),
                     self.p.theme,
                     pulso_core::transition::TRN[self.tr.mode as usize].0,
-                    self.tr.dur
+                    self.tr.dur,
+                    self.tr.start_beat.map(|b| format!(" · Link batida {b} (compasso {}, tempo {})", (b as i64).div_euclid(4) + 1, (b as i64).rem_euclid(4) + 1)).unwrap_or_default()
                 );
             }
         }
@@ -695,7 +759,16 @@ impl App {
                 c: colors,
             })
         };
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false, tb), ou: self.vis.out_uniforms(&self.sig, tp, &self.ctl.ms), tr };
+        let mut ou = self.vis.out_uniforms(&self.sig, tp, &self.ctl.ms);
+        if link_on {
+            // strobo do Beat FX preso à fase do Link, se couber nos 8 Hz
+            let cyc = 1.0 / pulso_midi::preset::RATES[self.ctl.ms.fx.rate] as f64;
+            if self.li.bpm / 60.0 * cyc <= 8.0 {
+                ou.pad[0] = (self.li.beat * cyc).fract() as f32;
+                ou.pad[1] = 1.0;
+            }
+        }
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false, tb), ou, tr };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
@@ -731,8 +804,9 @@ impl App {
             self.log_n += 1;
             if self.log_n % 10 == 1 {
                 log::info!(
-                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · cpu {ms:.2} ms · {rw}×{rh} · saída {:?} · grave {:.2} kicks {} · midi {} msgs",
-                    self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count, self.ctl.msg_count
+                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · cpu {ms:.2} ms · {rw}×{rh} · saída {:?} · grave {:.2} kicks {} · midi {} msgs · link {} peers {:.1} BPM batida {:.2}",
+                    self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count, self.ctl.msg_count,
+                    self.li.peers, self.li.bpm, self.li.beat
                 );
             }
         }
@@ -782,7 +856,12 @@ impl App {
             stats: self.stats,
             media_name: self.media_name.as_deref(),
             show_panel: self.show_panel,
-            tr_info: self.tr.info(),
+            tr_info: match self.tr.pending {
+                Some(k) if self.li.active() => format!("Transição para {} no tempo 1 do próximo compasso (Link)…", k.def().name),
+                _ => self.tr.info(),
+            },
+            li: self.li,
+            link_built: Link::available(),
             pending: self.tr.pending,
             ctl: &mut self.ctl,
             midi_status: &self.midi.status,

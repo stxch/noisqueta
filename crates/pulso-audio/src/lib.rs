@@ -7,6 +7,7 @@
 //! quadro. Nada aloca no caminho quente.
 
 pub mod analyzer;
+pub mod drop;
 
 use analyzer::{demo_raw, Dsp, Spectrum, HOP};
 use anyhow::{anyhow, Context, Result};
@@ -312,7 +313,7 @@ fn worker(
                         for &s in &chunk[..n] {
                             clock += 1.0 / l.sr as f64;
                             if spec.push(s) {
-                                dsp.step(spec.raw4(), dt, clock, sv);
+                                dsp.step_with_power(spec.raw4(), spec.bass_power(), dt, clock, sv);
                             }
                         }
                         left -= n;
@@ -326,7 +327,7 @@ fn worker(
                         for _ in 0..n.min(l.sr as usize) {
                             clock += 1.0 / l.sr as f64;
                             if spec.push(0.0) {
-                                dsp.step(spec.raw4(), dt, clock, sv);
+                                dsp.step_with_power(spec.raw4(), spec.bass_power(), dt, clock, sv);
                             }
                         }
                         last_packet = Instant::now();

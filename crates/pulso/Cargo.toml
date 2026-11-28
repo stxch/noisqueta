@@ -9,6 +9,7 @@ pulso-core.workspace = true
 pulso-audio.workspace = true
 pulso-render.workspace = true
 pulso-midi.workspace = true
+pulso-link = { workspace = true, default-features = false }
 serde_json.workspace = true
 anyhow.workspace = true
 log.workspace = true
@@ -21,3 +22,8 @@ egui-wgpu.workspace = true
 egui-winit.workspace = true
 image.workspace = true
 rfd.workspace = true
+
+[features]
+default = ["link"]
+# Ableton Link (precisa de CMake e LLVM/libclang para compilar)
+link = ["pulso-link/link"]

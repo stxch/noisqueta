@@ -1,0 +1,15 @@
+[package]
+name = "pulso-link"
+edition.workspace = true
+version.workspace = true
+# rusty_link e o Ableton Link são GPL-2.0-or-later: um executável com a feature
+# "link" fica sob GPL se for distribuído. Para uso pessoal não muda nada.
+license = "GPL-2.0-or-later"
+
+[features]
+default = ["link"]
+link = ["dep:rusty_link"]
+
+[dependencies]
+rusty_link = { version = "0.4.9", optional = true }
+log.workspace = true

@@ -166,6 +166,8 @@ pub struct Controller {
     pub effects: Vec<Effect>,
     pub clock: f64,
     pub msg_count: u64,
+    /// Batida do Ableton Link, quando ativo (o app define antes do `tick`).
+    pub link_beat: Option<f64>,
 }
 
 impl Default for Controller {
@@ -189,6 +191,7 @@ impl Controller {
             effects: Vec::with_capacity(64),
             clock: 0.0,
             msg_count: 0,
+            link_beat: None,
         }
     }
 
@@ -447,8 +450,13 @@ impl Controller {
         let mut stut_mul = 1.0;
         if ms.stut {
             // o web deixava até 12 Hz; aqui fica em 8 Hz (limite de fotossensibilidade)
-            let fq = (bps / ms.stut_beats).min(8.0);
-            stut_mul = 0.35 + 0.65 * if (vis_t * fq * TAU).sin() > 0.0 { 1.0 } else { 0.0 };
+            let fq = bps / ms.stut_beats;
+            let x = match self.link_beat {
+                // com Link: preso à batida da sessão (só se couber nos 8 Hz)
+                Some(b) if fq <= 8.0 => (b / ms.stut_beats as f64) as f32,
+                _ => vis_t * fq.min(8.0),
+            };
+            stut_mul = 0.35 + 0.65 * if (x * TAU).sin() > 0.0 { 1.0 } else { 0.0 };
         }
         ms.int_s += ((0.08 + 0.92 * w0.max(w1).min(1.0)) - ms.int_s) * k;
         ms.int = ms.int_s * stut_mul;

@@ -42,7 +42,11 @@ fn fxc(cc: vec2f, t: f32, a: f32) -> vec2f {
 
 fn fxk(c: vec3f, t: f32, a: f32) -> vec3f {
   if (a < 0.02) { return c; }
-  if (t < 0.5) { return mix(c, c * step(0.5, fract(o.t2 * o.rate)) * 1.6, min(a, 1.0)); }
+  // strobo: pad1 = 1 quando a fase vem do Ableton Link (pad0), senão o tempo como no web
+  if (t < 0.5) {
+    let ph = select(fract(o.t2 * o.rate), fract(o.pad0), o.pad1 > 0.5);
+    return mix(c, c * step(0.5, ph) * 1.6, min(a, 1.0));
+  }
   if (abs(t - 1.0) < 0.5) { return mix(c, 1.0 - c, min(a, 1.0)); }
   if (t > 6.5) { return mix(c, vec3f(step(0.45, lum(c))), min(a, 1.0)); }
   return c;

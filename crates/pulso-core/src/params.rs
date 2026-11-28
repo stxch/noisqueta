@@ -83,6 +83,38 @@ impl Default for OutputConfig {
     }
 }
 
+/// Ableton Link (não existe no web).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkConfig {
+    pub enabled: bool,
+    /// Quanto à frente olhar na batida do Link (render + projetor), em ms.
+    pub latency_ms: f32,
+}
+
+impl Default for LinkConfig {
+    fn default() -> Self {
+        Self { enabled: true, latency_ms: 20.0 }
+    }
+}
+
+/// Detecção de drop por áudio (não existe no web).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropConfig {
+    pub enabled: bool,
+    /// Força da tensão no build-up e da explosão no drop (0..1.5).
+    pub strength: f32,
+    /// No drop, troca para o próximo tema com queima de flash.
+    pub theme_on_drop: bool,
+}
+
+impl Default for DropConfig {
+    fn default() -> Self {
+        Self { enabled: true, strength: 1.0, theme_on_drop: false }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Params {
@@ -120,6 +152,9 @@ pub struct Params {
     pub flx: serde_json::Value,
     pub audio: AudioConfig,
     pub output: OutputConfig,
+    pub link: LinkConfig,
+    #[serde(rename = "drop")]
+    pub drop_fx: DropConfig,
 }
 
 impl Default for Params {
@@ -145,6 +180,8 @@ impl Default for Params {
             flx: serde_json::json!({ "learned": {} }),
             audio: AudioConfig { kind: "demo".into(), device: String::new() },
             output: OutputConfig::default(),
+            link: LinkConfig::default(),
+            drop_fx: DropConfig::default(),
         }
     }
 }

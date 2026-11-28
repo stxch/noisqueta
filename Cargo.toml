@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pulso-core", "crates/pulso-audio", "crates/pulso-render", "crates/pulso-midi", "crates/pulso"]
+members = ["crates/pulso-core", "crates/pulso-audio", "crates/pulso-render", "crates/pulso-midi", "crates/pulso-link", "crates/pulso"]
 
 [workspace.package]
 edition = "2021"
@@ -12,6 +12,7 @@ pulso-core = { path = "crates/pulso-core" }
 pulso-audio = { path = "crates/pulso-audio" }
 pulso-render = { path = "crates/pulso-render" }
 pulso-midi = { path = "crates/pulso-midi" }
+pulso-link = { path = "crates/pulso-link", default-features = false }
 
 anyhow = "1"
 log = "0.4"

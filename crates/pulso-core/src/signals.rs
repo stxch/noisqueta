@@ -22,4 +22,8 @@ pub struct Signals {
     pub last_beat_t: f64,
     /// Relógio da análise (s).
     pub t: f64,
+    /// Tensão de build-up 0..1 (breakdown sem grave, riser, rolo de caixa).
+    pub tension: f32,
+    /// Contador de drops detectados (sobe 1 a cada drop).
+    pub drops: u32,
 }

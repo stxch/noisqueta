@@ -2,3 +2,9 @@
 # para o OneDrive não sincronizar nem travar arquivos durante a compilação.
 [build]
 target-dir = "C:/dev/pulso-target"
+
+# Ableton Link (rusty_link): CMake que vem com o VS Build Tools e libclang do LLVM.
+# Caminhos desta máquina; em outra, ajustar ou compilar com --no-default-features.
+[env]
+CMAKE = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+LIBCLANG_PATH = "C:/Program Files/LLVM/bin"

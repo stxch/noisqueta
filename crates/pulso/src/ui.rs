@@ -59,6 +59,9 @@ pub struct UiCtx<'a> {
     /// Tema esperando o kick (botão tracejado no web).
     pub pending: Option<ThemeId>,
     pub ctl: &'a mut Controller,
+    pub li: pulso_link::LinkInfo,
+    /// O executável foi compilado com o Ableton Link.
+    pub link_built: bool,
     pub midi_status: &'a str,
     pub midi_error: Option<&'a str>,
     pub show_map: &'a mut bool,
@@ -370,6 +373,69 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
         });
     });
     ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook.").small().color(DIM));
+
+    // ---------- Ableton Link ----------
+    ui.separator();
+    ui.label(RichText::new("Sincronia (Ableton Link)").strong());
+    if !u.link_built {
+        ui.label(RichText::new("Este executável foi compilado sem o Link (falta CMake/LLVM). Usando o BPM do áudio.").small().color(DIM));
+    } else {
+        if ui.checkbox(&mut u.p.link.enabled, "Seguir o BPM e a batida do Link (Rekordbox)").changed() {
+            u.changed = true;
+        }
+        let li = u.li;
+        let txt = if !li.enabled {
+            "Link desligado: BPM e batidas vêm do áudio.".to_string()
+        } else if li.active() {
+            let bar = (li.beat.floor() as i64).div_euclid(4) + 1;
+            let beat_in_bar = (li.beat.floor() as i64).rem_euclid(4) + 1;
+            format!(
+                "{} {} · {:.1} BPM · compasso {bar} tempo {beat_in_bar}{}",
+                li.peers,
+                if li.peers == 1 { "app na sessão" } else { "apps na sessão" },
+                li.bpm,
+                if li.playing { "" } else { " (parado)" }
+            )
+        } else {
+            "Ninguém na sessão: usando o BPM do áudio. No Rekordbox (Performance), ligue o botão LINK.".to_string()
+        };
+        ui.label(RichText::new(txt).small().color(if li.active() { CH } else { DIM }));
+        if li.active() {
+            // quatro tempos do compasso acendendo
+            ui.horizontal(|ui| {
+                let cur = (li.beat.floor() as i64).rem_euclid(4);
+                for i in 0..4 {
+                    let on = i == cur;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 3.0, if on { if i == 0 { CB } else { CH } } else { Color32::from_white_alpha(25) });
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Compensação de latência");
+            if ui.add(egui::Slider::new(&mut u.p.link.latency_ms, 0.0..=120.0).suffix(" ms")).on_hover_text("Adianta a batida do Link pelo tempo entre renderizar e a imagem sair no projetor.").changed() {
+                u.changed = true;
+            }
+        });
+    }
+
+    // ---------- drop ----------
+    ui.separator();
+    ui.label(RichText::new("Build-up e drop (detectados no áudio)").strong());
+    if ui.checkbox(&mut u.p.drop_fx.enabled, "Tensão no build-up e explosão no drop").changed() {
+        u.changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Força");
+        if ui.add(egui::Slider::new(&mut u.p.drop_fx.strength, 0.0..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+            u.changed = true;
+        }
+    });
+    if ui.checkbox(&mut u.p.drop_fx.theme_on_drop, "No drop, trocar de tema (queima de flash)").changed() {
+        u.changed = true;
+    }
+    meter(ui, "Tensão", u.sig.tension, CB);
+    ui.label(RichText::new(format!("Drops detectados nesta sessão: {}", u.sig.drops)).small().color(DIM));
 
     // ---------- FLX4 ----------
     ui.separator();

@@ -59,6 +59,11 @@ pub struct Transitions {
     pub pending: Option<ThemeId>,
     /// Batidas desde a última troca automática.
     pub since_theme: u32,
+    /// Com Ableton Link: batida (da sessão) em que a transição começou.
+    /// O progresso passa a ser medido em batidas e termina exatamente na batida.
+    pub start_beat: Option<f64>,
+    /// Duração em batidas (com Link).
+    pub beats: f32,
     rng: u64,
 }
 
@@ -73,6 +78,8 @@ impl Default for Transitions {
             mode: 0,
             pending: None,
             since_theme: 0,
+            start_beat: None,
+            beats: 2.0,
             rng: 0x2545F4914F6CDD1D,
         }
     }
@@ -114,8 +121,50 @@ impl Transitions {
         self.p = 0.0;
         let bpm = if bpm > 0.0 { bpm } else { 126.0 };
         self.dur = (beats as f32 * 60.0 / bpm).clamp(0.25, 8.0);
+        self.beats = beats as f32;
+        self.start_beat = None;
         self.active = true;
         p.apply_theme(k);
+    }
+
+    /// Com Link: começa uma transição presa à grade de batidas da sessão.
+    pub fn start_at_beat(&mut self, p: &mut Params, k: ThemeId, bpm: f32, beat: f64) {
+        self.start(p, k, false, bpm);
+        if self.active {
+            self.start_beat = Some(beat);
+        }
+    }
+
+    /// Com Link: chamado a cada batida inteira da sessão (`beat` = índice da batida).
+    /// A transição pendente começa no tempo 1 do próximo compasso; a troca
+    /// automática acontece nos múltiplos de 16/32/64 da grade (virada de frase).
+    pub fn on_link_beat(&mut self, p: &mut Params, bpm: f32, xf_active: bool, beat: i64, quantum: i64) {
+        if beat.rem_euclid(quantum.max(1)) == 0 {
+            if let Some(k) = self.pending.take() {
+                self.start_at_beat(p, k, bpm, beat as f64);
+            }
+        }
+        self.since_theme += 1;
+        if p.tr_auto > 0 && beat.rem_euclid(p.tr_auto as i64) == 0 && !self.active && !xf_active && self.pending.is_none() {
+            self.since_theme = 0;
+            let next = next_theme(p.theme_id(), 1);
+            self.start_at_beat(p, next, bpm, beat as f64);
+        }
+    }
+
+    /// Avança: pela batida do Link quando houver (e a transição tiver começado
+    /// presa a ela), senão pelo tempo real.
+    pub fn tick_link(&mut self, dt: f32, link_beat: Option<f64>) {
+        match (self.active, self.start_beat, link_beat) {
+            (true, Some(sb), Some(b)) => {
+                self.p = ((b - sb) / self.beats.max(0.25) as f64) as f32;
+                if self.p >= 1.0 || self.p < -0.5 {
+                    self.active = false;
+                }
+                self.p = self.p.max(0.0);
+            }
+            _ => self.tick(dt),
+        }
     }
 
     /// `setTheme`: com "começar no kick" ligado, espera o próximo kick.
@@ -221,6 +270,40 @@ mod tests {
         tr.request(&mut p, ThemeId::Simas, false, 128.0);
         assert!(!tr.active);
         assert_eq!(p.theme_id(), ThemeId::Simas);
+    }
+
+    #[test]
+    fn link_comeca_no_compasso_e_termina_na_batida() {
+        let mut p = Params::default();
+        p.tr_kick = true;
+        p.tr_dur = 4;
+        let mut tr = Transitions::default();
+        tr.request(&mut p, ThemeId::Psy, false, 128.0);
+        for b in 9..=11 {
+            tr.on_link_beat(&mut p, 128.0, false, b, 4);
+            assert!(!tr.active, "não começa fora do tempo 1 (batida {b})");
+        }
+        tr.on_link_beat(&mut p, 128.0, false, 12, 4);
+        assert!(tr.active && tr.start_beat == Some(12.0));
+        tr.tick_link(0.016, Some(14.0));
+        assert!((tr.p - 0.5).abs() < 1e-6, "metade em 2 de 4 batidas: {}", tr.p);
+        tr.tick_link(0.016, Some(16.0));
+        assert!(!tr.active, "termina exatamente na batida 16");
+    }
+
+    #[test]
+    fn link_troca_automatica_na_virada_da_frase() {
+        let mut p = Params::default();
+        p.tr_auto = 32;
+        let mut tr = Transitions::default();
+        for b in 1..64 {
+            tr.on_link_beat(&mut p, 128.0, false, b, 4);
+            tr.tick_link(0.0, Some(b as f64 + 0.5));
+            if b < 32 {
+                assert_eq!(p.theme_id(), ThemeId::Xerox, "batida {b}");
+            }
+        }
+        assert_eq!(p.theme_id(), ThemeId::Simas, "trocou na batida 32, não antes nem duas vezes");
     }
 
     #[test]
