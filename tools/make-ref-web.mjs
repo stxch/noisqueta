@@ -42,6 +42,16 @@ window.__pulsoSnap = async (z) => {
   if (z.save) await fetch('/save/' + z.save, {method:'POST', body:url});
   return [cv.width, cv.height];
 };
+// roda todos os casos de tools/cases.json para os 4 temas
+window.__pulsoCases = async () => {
+  const cases = await (await fetch('/tools/cases.json')).json();
+  const done = [];
+  for (const theme of ORDER) for (const c of cases) {
+    await __pulsoSnap(Object.assign({}, c, {theme, image: c.image ? '/' + c.image : null, size:[1280,720], frames:30, save: theme + '-' + c.id + '-web.png'}));
+    done.push(theme + '-' + c.id);
+  }
+  return done;
+};
 let last = performance.now();
 function frame(now) {
   if (SNAP) { requestAnimationFrame(frame); return; }`);

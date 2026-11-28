@@ -1,0 +1,5 @@
+[
+  {"id": "calmo",  "image": "refs/ref-01-e72df635-image.jpg", "t": 12.5, "b": 0.3, "m": 0.4, "h": 0.3, "beat": 0, "sn": 0, "sc": 0, "bc": 0, "hue": 0, "rot": 0},
+  {"id": "pesado", "image": "refs/ref-10-7ca4f6a4-image.png", "t": 33.3, "b": 1, "m": 0.9, "h": 1.2, "beat": 1, "sn": 1, "sc": 37, "bc": 24, "hue": 0.3, "rot": 2},
+  {"id": "proc",   "image": null, "t": 12.5, "b": 0.8, "m": 0.5, "h": 0.6, "beat": 1, "sn": 0, "sc": 0, "bc": 8, "hue": 0.6, "rot": 1}
+]

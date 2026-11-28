@@ -25,10 +25,6 @@ impl ThemeId {
     pub fn def(self) -> &'static ThemeDef {
         &THEMES[self as usize]
     }
-    /// Temas já portados para WGSL nesta fase.
-    pub fn available(self) -> bool {
-        matches!(self, ThemeId::Xerox)
-    }
 }
 
 /// Ordem das teclas 1–4.

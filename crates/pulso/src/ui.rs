@@ -152,10 +152,8 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
             if *t == cur {
                 job = job.color(Color32::BLACK);
             }
-            let ok = t.available();
             let b = egui::Button::new(job).min_size(egui::vec2(170.0, 40.0)).selected(*t == cur);
-            let r = ui.add_enabled(ok, b).on_hover_text(d.genres);
-            let r = if ok { r } else { r.on_disabled_hover_text("chega na fase 2") };
+            let r = ui.add(b).on_hover_text(d.genres);
             if r.clicked() {
                 u.actions.push(Action::SetTheme(*t));
             }

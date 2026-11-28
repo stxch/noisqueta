@@ -128,12 +128,17 @@ pub fn run(args: &[String]) -> Result<()> {
     let vis = crate::vis::Vis { t: s.t, hue: s.hue, rot: s.rot, ..Default::default() };
     let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false), ou: vis.out_uniforms(&s.sig, &p) };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
+    let t0 = std::time::Instant::now();
     for _ in 0..s.frames.max(1) {
         let mut enc = r.device().create_command_encoder(&Default::default());
         r.render(&mut enc, &frame);
         r.queue().submit([enc.finish()]);
     }
     let rgba = r.read_final()?;
+    if s.frames >= 100 {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / s.frames as f64;
+        println!("{}: {ms:.2} ms por quadro na GPU ({:.0} quadros/s possíveis) a {}×{}", s.theme.key(), 1000.0 / ms, s.w, s.h);
+    }
     let img = image::RgbaImage::from_raw(s.w, s.h, rgba).ok_or_else(|| anyhow!("tamanho do quadro"))?;
     if let Some(dir) = std::path::Path::new(&s.out).parent() {
         std::fs::create_dir_all(dir).ok();

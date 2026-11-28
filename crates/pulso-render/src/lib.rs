@@ -25,7 +25,9 @@ const BLIT: &str = include_str!("shaders/blit.wgsl");
 pub fn theme_source(t: ThemeId) -> Option<&'static str> {
     match t {
         ThemeId::Xerox => Some(include_str!("shaders/xerox.wgsl")),
-        _ => None,
+        ThemeId::Simas => Some(include_str!("shaders/simas.wgsl")),
+        ThemeId::Analog => Some(include_str!("shaders/analog.wgsl")),
+        ThemeId::Psy => Some(include_str!("shaders/psy.wgsl")),
     }
 }
 

@@ -26,11 +26,17 @@ fn gmod2(x: vec2f, y: f32) -> vec2f { return x - y * floor(x / y); }
 fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 
 fn noise(p: vec2f) -> f32 {
+  // Cada canto vem de um floor() próprio. Com `i + vec2(1,0)` o compilador do
+  // driver reescreve dot(i+1,k) como dot(i,k)+127.1, arredonda diferente da
+  // célula vizinha e o hash(sin*43758) muda: aparecem costuras retas no ruído.
+  // floor(p + 1) dá o mesmo valor exato e o compilador não consegue reescrever.
   let i = floor(p);
-  var f = fract(p);
+  let i10 = floor(p + vec2f(1.0, 0.0));
+  let i01 = floor(p + vec2f(0.0, 1.0));
+  let i11 = floor(p + vec2f(1.0, 1.0));
+  var f = p - i;
   f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), f.x),
-             mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0, 1.0)), f.x), f.y);
+  return mix(mix(hash(i), hash(i10), f.x), mix(hash(i01), hash(i11), f.x), f.y);
 }
 
 // mat2(c,-s,s,c) do GLSL: as duas são column-major

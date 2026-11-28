@@ -369,10 +369,7 @@ impl App {
     }
 
     fn set_theme(&mut self, t: ThemeId) {
-        if !t.available() {
-            self.flash_msg(format!("O tema {} chega na fase 2.", t.def().name));
-            return;
-        }
+        // fase 3: transições (FS_TR); por enquanto a troca é corte seco
         if t != self.p.theme_id() {
             self.p.apply_theme(t);
             self.dirty = true;
