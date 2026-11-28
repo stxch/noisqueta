@@ -27,6 +27,7 @@ rep("cv.getContext('webgl', {antialias:false, alpha:false, premultipliedAlpha:fa
 // 3) gancho + quadro congelado
 rep('let last = performance.now();\nfunction frame(now) {', `/* ===== gancho de comparação com o Pulso nativo (só nesta cópia) ===== */
 let SNAP = null;
+const MS0 = JSON.stringify(Object.assign({}, MS, {int: 1}));
 window.__pulsoSnap = async (z) => {
   P.theme = z.theme || 'xerox'; Object.assign(P, T[P.theme].d);
   if (z.image) { const im = new Image(); im.src = z.image; await im.decode();
@@ -39,6 +40,12 @@ window.__pulsoSnap = async (z) => {
   if (z.from) { TR.active = true; TR.from = z.from; TR.prm = Object.assign({}, T[z.from].d); TR.mode = z.mode; TR.p = z.p; TR.dur = 1e9; }
   else TR.active = false;
   SNAP = z;
+  // estado da FLX4 (MS) congelado: volta ao padrão e aplica z.ms
+  Object.assign(MS, JSON.parse(MS0)); MS.fx = Object.assign({}, JSON.parse(MS0).fx);
+  if (z.ms) { const m = Object.assign({}, z.ms);
+    if ('fxType' in m) { MS.fx.type = m.fxType; delete m.fxType; }
+    if ('fxA' in m) { MS.fx.a = m.fxA; delete m.fxA; }
+    Object.assign(MS, m); }
   const apply = () => Object.assign(S, {bass:z.b||0, mid:z.m||0, high:z.h||0, beat:z.beat||0, sn:z.sn||0,
     snCount:z.sc||0, beatCount:z.bc||0, hue:z.hue||0, rot:z.rot||0});
   for (let i = 0; i < (z.frames || 30); i++) { apply(); tickMedia(0); render(z.t || 0, 0); }
@@ -54,7 +61,7 @@ window.__pulsoCases = async () => {
     await __pulsoSnap(Object.assign({}, c, {theme, image: c.image ? '/' + c.image : null, size:[1280,720], frames:30, save: theme + '-' + c.id + '-web.png'}));
     done.push(theme + '-' + c.id);
   }
-  const trc = await (await fetch('/tools/tr-cases.json')).json();
+  const trc = (await (await fetch('/tools/tr-cases.json')).json()).concat(await (await fetch('/tools/ms-cases.json')).json());
   for (const c of trc) {
     await __pulsoSnap(Object.assign({}, c, {image: c.image ? '/' + c.image : null, size:[1280,720], frames:30, save: c.id + '-web.png'}));
     done.push(c.id);

@@ -9,7 +9,8 @@ use crate::ui::{self, Action, MonInfo, Stats, UiCtx};
 use crate::vis::Vis;
 use anyhow::{Context, Result};
 use pulso_audio::{AudioEngine, AudioStatus, DeviceInfo, DeviceKind, Source};
-use pulso_core::transition::Transitions;
+use pulso_core::transition::{next_theme, Transitions};
+use pulso_midi::{Controller, Effect, MidiIn};
 use pulso_core::{hex_rgb, Params, Signals, ThemeId, ORDER};
 use pulso_render::{Frame, Renderer, TrFrame};
 use std::sync::{mpsc, Arc};
@@ -149,6 +150,19 @@ struct Gpu {
 enum MediaMsg {
     Image { name: String, w: u32, h: u32, rgba: Vec<u8> },
     Error(String),
+    /// Conteúdo de um `pulso-ddj-flx4.json` escolhido no diálogo.
+    FlxImport(String),
+    Info(String),
+}
+
+/// Crossfader misturando dois temas (`XF` do web).
+struct Xf {
+    active: bool,
+    v: f32,
+    mode: u8,
+    a: ThemeId,
+    /// ajustes do tema da esquerda, copiados ao começar a mistura (sem clone por quadro)
+    a_params: pulso_core::ThemeParams,
 }
 
 pub struct App {
@@ -159,6 +173,11 @@ pub struct App {
     status: AudioStatus,
     vis: Vis,
     tr: Transitions,
+    midi: MidiIn,
+    ctl: Controller,
+    xf: Xf,
+    show_map: bool,
+    sel_ctl: Option<usize>,
     sig: Signals,
     last: Instant,
     last_ctrl: Instant,
@@ -195,6 +214,8 @@ impl App {
         audio.set_sens([p.s_b, p.s_m, p.s_h]);
         let (media_tx, media_rx) = mpsc::channel();
         let now = Instant::now();
+        let mut ctl = Controller::new();
+        ctl.preset.load_learned(&p.flx["learned"]);
         Self {
             gpu: None,
             p,
@@ -203,6 +224,11 @@ impl App {
             status: AudioStatus::default(),
             vis: Vis::default(),
             tr: Transitions::default(),
+            midi: MidiIn::new(),
+            ctl,
+            xf: Xf { active: false, v: 0.5, mode: 0, a: ThemeId::Xerox, a_params: Default::default() },
+            show_map: false,
+            sel_ctl: None,
             sig: Signals::default(),
             last: now,
             last_ctrl: now,
@@ -388,6 +414,119 @@ impl App {
         });
     }
 
+    /// Pedidos da FLX4 (o que o `act`/`onPad` do web fazia fora do módulo MIDI).
+    fn handle_effect(&mut self, e: Effect) {
+        match e {
+            Effect::ThemeStep { step, instant } => self.set_theme(next_theme(self.p.theme_id(), step), instant),
+            Effect::MediaStep(_) | Effect::MediaSelect(_) => {} // lista de mídias: fase 6
+            Effect::ToggleAutoTheme => {
+                self.p.tr_auto = if self.p.tr_auto > 0 { 0 } else { 32 };
+                self.tr.since_theme = 0;
+                self.dirty = true;
+            }
+            Effect::ToggleKal => {
+                self.p.cur.kal = if self.p.cur.kal > 1.5 { 0.0 } else { 8.0 };
+                self.dirty = true;
+            }
+            Effect::Crossfader(v) => {
+                if self.p.xf_themes {
+                    self.on_xfader(v);
+                }
+            }
+            Effect::Learned => self.save_learned(),
+        }
+    }
+
+    /// `onXfader` do web: nas pontas fica um tema só; no meio, mistura os dois.
+    fn on_xfader(&mut self, v: f32) {
+        self.xf.v = v;
+        let (Some(a), Some(b)) = (ThemeId::from_key(&self.p.xf_a), ThemeId::from_key(&self.p.xf_b)) else { return };
+        if a == b {
+            return;
+        }
+        let theme = self.p.theme_id();
+        if v <= 0.04 {
+            self.xf.active = false;
+            if theme != a {
+                self.p.apply_theme(a);
+                self.dirty = true;
+            }
+        } else if v >= 0.96 {
+            self.xf.active = false;
+            if theme != b {
+                self.p.apply_theme(b);
+                self.dirty = true;
+            }
+        } else if !self.xf.active {
+            self.xf.active = true;
+            self.tr.active = false;
+            self.tr.pending = None;
+            self.xf.mode = self.tr.pick_mode(&self.p, a, b);
+            self.xf.a = a;
+            if theme != b {
+                self.p.apply_theme(b);
+                self.dirty = true;
+            }
+            self.xf.a_params = self.p.params_of(a);
+        }
+    }
+
+    fn save_learned(&mut self) {
+        if !self.p.flx.is_object() {
+            self.p.flx = serde_json::json!({});
+        }
+        self.p.flx["learned"] = self.ctl.preset.learned_json();
+        self.dirty = true;
+    }
+
+    fn import_flx(&mut self, s: &str) {
+        match pulso_midi::import_json(s) {
+            Ok((learned, xf_themes, a, b)) => {
+                self.ctl.preset.load_learned(&learned);
+                if let Some(x) = xf_themes {
+                    self.p.xf_themes = x;
+                }
+                if let Some(a) = a.filter(|k| ThemeId::from_key(k).is_some()) {
+                    self.p.xf_a = a;
+                }
+                if let Some(b) = b.filter(|k| ThemeId::from_key(k).is_some()) {
+                    self.p.xf_b = b;
+                }
+                self.xf.active = false;
+                self.save_learned();
+                self.flash_msg("Mapeamento da FLX4 importado.");
+            }
+            Err(e) => self.flash_msg(format!("Não consegui importar: {e}")),
+        }
+    }
+
+    fn export_flx(&self) {
+        let data = pulso_midi::export_json(&self.ctl, self.p.xf_themes, &self.p.xf_a, &self.p.xf_b);
+        let tx = self.media_tx.clone();
+        std::thread::spawn(move || {
+            let f = rfd::FileDialog::new().set_file_name("pulso-ddj-flx4.json").add_filter("JSON", &["json"]).save_file();
+            if let Some(path) = f {
+                let msg = match std::fs::write(&path, data) {
+                    Ok(()) => MediaMsg::Info(format!("Mapeamento exportado: {}", path.display())),
+                    Err(e) => MediaMsg::Error(format!("Não consegui salvar: {e}")),
+                };
+                let _ = tx.send(msg);
+            }
+        });
+    }
+
+    fn import_flx_dialog(&self) {
+        let tx = self.media_tx.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                let _ = tx.send(match std::fs::read_to_string(&path) {
+                    Ok(s) => MediaMsg::FlxImport(s),
+                    Err(e) => MediaMsg::Error(format!("Não consegui ler: {e}")),
+                });
+            }
+        });
+    }
+
     fn handle_action(&mut self, a: Action) {
         match a {
             Action::SetSource(s) => {
@@ -428,6 +567,18 @@ impl App {
             }
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::QualityChanged => self.dirty = true,
+            Action::MidiRescan => self.midi.scan(true),
+            Action::MidiExport => self.export_flx(),
+            Action::MidiImport => self.import_flx_dialog(),
+            Action::XfChanged => {
+                self.xf.active = false;
+                self.dirty = true;
+            }
+            Action::Forget(i) => {
+                let id = self.ctl.preset.ctls[i].id.clone();
+                self.ctl.preset.forget(&id);
+                self.save_learned();
+            }
         }
     }
 
@@ -480,15 +631,27 @@ impl App {
                     }
                     self.media_name = Some(name);
                 }
-                MediaMsg::Error(e) => self.flash_msg(e),
+                MediaMsg::Error(e) | MediaMsg::Info(e) => self.flash_msg(e),
+                MediaMsg::FlxImport(s) => self.import_flx(&s),
             }
         }
 
-        self.sig = self.audio.signals();
-        let beats = self.vis.update(dt, &self.sig, &self.p.cur);
+        // FLX4: mensagens que chegaram desde o último quadro, depois o midiTick
+        self.midi.scan(false);
+        let ctl = &mut self.ctl;
+        self.midi.drain(|m| ctl.on_midi(m));
         let theme_before = self.p.theme_id();
+        for i in 0..self.ctl.effects.len() {
+            let e = self.ctl.effects[i];
+            self.handle_effect(e);
+        }
+        self.ctl.effects.clear();
+
+        self.sig = self.audio.signals();
+        self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
+        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale);
         for _ in 0..beats {
-            self.tr.on_beat(&mut self.p, self.sig.bpm, false);
+            self.tr.on_beat(&mut self.p, self.sig.bpm, self.xf.active);
         }
         self.tr.tick(dt);
         if self.p.theme_id() != theme_before {
@@ -505,19 +668,34 @@ impl App {
         }
         let theme = self.p.theme_id();
         let tp = &self.p.cur; // sem clone: ThemeParams tem Strings e alocaria por quadro
-        let tr = self.tr.active.then(|| TrFrame {
-            from: self.tr.from,
-            from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, false),
-            mode: self.tr.mode,
-            p: self.tr.eased(),
-            t: self.vis.t % 3600.0,
-            beat: self.sig.beat,
-            c: [&tp.c_b, &tp.c_m, &tp.c_h].map(|h| {
-                let v = hex_rgb(h);
-                [v[0], v[1], v[2], 1.0]
-            }),
+        let tb = self.ctl.ms.trail_b;
+        let colors = [&tp.c_b, &tp.c_m, &tp.c_h].map(|h| {
+            let v = hex_rgb(h);
+            [v[0], v[1], v[2], 1.0]
         });
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false), ou: self.vis.out_uniforms(&self.sig, tp), tr };
+        // crossfader misturando dois temas, ou uma transição em andamento
+        let tr = if self.xf.active {
+            Some(TrFrame {
+                from: self.xf.a,
+                from_tu: self.vis.theme_uniforms(&self.sig, &self.xf.a_params, false, tb),
+                mode: self.xf.mode,
+                p: self.xf.v,
+                t: self.vis.t % 3600.0,
+                beat: self.sig.beat,
+                c: colors,
+            })
+        } else {
+            self.tr.active.then(|| TrFrame {
+                from: self.tr.from,
+                from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, false, tb),
+                mode: self.tr.mode,
+                p: self.tr.eased(),
+                t: self.vis.t % 3600.0,
+                beat: self.sig.beat,
+                c: colors,
+            })
+        };
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false, tb), ou: self.vis.out_uniforms(&self.sig, tp, &self.ctl.ms), tr };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
@@ -553,8 +731,8 @@ impl App {
             self.log_n += 1;
             if self.log_n % 10 == 1 {
                 log::info!(
-                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · cpu {ms:.2} ms · {rw}×{rh} · saída {:?} · grave {:.2} kicks {}",
-                    self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count
+                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · cpu {ms:.2} ms · {rw}×{rh} · saída {:?} · grave {:.2} kicks {} · midi {} msgs",
+                    self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count, self.ctl.msg_count
                 );
             }
         }
@@ -606,6 +784,11 @@ impl App {
             show_panel: self.show_panel,
             tr_info: self.tr.info(),
             pending: self.tr.pending,
+            ctl: &mut self.ctl,
+            midi_status: &self.midi.status,
+            midi_error: self.midi.error.as_deref(),
+            show_map: &mut self.show_map,
+            sel_ctl: &mut self.sel_ctl,
             msg: &self.msg,
             gpu: &g.gpu_name,
             actions: Vec::new(),

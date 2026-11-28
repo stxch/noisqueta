@@ -18,6 +18,7 @@ function run(name, theme, c) {
   for (const k of ['t', 'b', 'm', 'h', 'beat', 'sn', 'sc', 'bc', 'hue', 'rot']) a.push('--' + k, String(c[k]));
   if (c.image) a.push('--image', c.image);
   if (c.from) a.push('--from', c.from, '--mode', String(c.mode), '--p', String(c.p));
+  if (c.ms) a.push('--ms', Object.entries(c.ms).map(([k, v]) => `${k}=${v}`).join(','));
   execFileSync(exe, a, { stdio: 'ignore' });
   const out = execFileSync(exe, ['--compare', `snapshots/${name}-native.png`, `snapshots/${name}-web.png`, `snapshots/${name}-diff.png`]).toString();
   const num = re => parseFloat(out.match(re)[1]);
@@ -27,5 +28,6 @@ function run(name, theme, c) {
 }
 const only = process.argv[2]; // "temas" ou "transicoes" para rodar só uma parte
 if (only !== 'transicoes') for (const theme of ['xerox', 'simas', 'analog', 'psy']) for (const c of cases) run(`${theme}-${c.id}`, theme, c);
-if (only !== 'temas') for (const c of trCases) run(c.id, c.theme, c);
+if (only !== 'temas' && only !== 'flx4') for (const c of trCases) run(c.id, c.theme, c);
+if (!only || only === 'flx4') for (const c of JSON.parse(fs.readFileSync('tools/ms-cases.json', 'utf8'))) run(c.id, c.theme, c);
 console.log(`pior caso: ${worst.toFixed(2)}% de pixels diferentes`);

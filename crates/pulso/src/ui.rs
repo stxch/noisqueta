@@ -5,6 +5,8 @@ use egui::{Color32, RichText};
 use pulso_audio::{AudioStatus, DeviceInfo, DeviceKind, Source};
 use pulso_core::themes::FX;
 use pulso_core::transition::TRN;
+use pulso_midi::preset::{fmt_key, PADMODES};
+use pulso_midi::{Controller, Shape};
 use pulso_core::{hex_rgb, rgb_hex, Params, Signals, ThemeId, ORDER};
 
 #[derive(Clone, Debug)]
@@ -27,6 +29,12 @@ pub enum Action {
     RefreshDevices,
     SetTheme(ThemeId),
     TrAutoChanged,
+    MidiRescan,
+    MidiExport,
+    MidiImport,
+    XfChanged,
+    /// Esquecer o mapeamento aprendido do controle.
+    Forget(usize),
     ResetTheme,
     OpenImage,
     ClearMedia,
@@ -50,6 +58,11 @@ pub struct UiCtx<'a> {
     pub tr_info: String,
     /// Tema esperando o kick (botão tracejado no web).
     pub pending: Option<ThemeId>,
+    pub ctl: &'a mut Controller,
+    pub midi_status: &'a str,
+    pub midi_error: Option<&'a str>,
+    pub show_map: &'a mut bool,
+    pub sel_ctl: &'a mut Option<usize>,
     pub msg: &'a str,
     pub gpu: &'a str,
     pub actions: Vec<Action>,
@@ -108,6 +121,9 @@ fn color_edit(ui: &mut egui::Ui, hex: &mut String, changed: &mut bool) -> Color3
 }
 
 pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
+    if *u.show_map {
+        flx_window(ctx, u);
+    }
     if u.show_panel {
         egui::SidePanel::right("painel").exact_width(380.0).resizable(false).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| panel(ui, u));
@@ -355,6 +371,51 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
     ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook.").small().color(DIM));
 
+    // ---------- FLX4 ----------
+    ui.separator();
+    ui.label(RichText::new("DDJ-FLX4").strong());
+    ui.horizontal(|ui| {
+        if ui.button("Procurar de novo").clicked() {
+            u.actions.push(Action::MidiRescan);
+        }
+        if ui.button("Ver mapa da FLX4").clicked() {
+            *u.show_map = !*u.show_map;
+        }
+    });
+    ui.label(RichText::new(u.midi_status).small().color(DIM));
+    if let Some(e) = u.midi_error {
+        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+    }
+    let mon = u.ctl.monitor_text();
+    if !mon.is_empty() {
+        ui.label(RichText::new(mon).small().monospace());
+    }
+    if ui.checkbox(&mut u.p.xf_themes, "Crossfader mistura dois temas").changed() {
+        u.actions.push(Action::XfChanged);
+    }
+    ui.horizontal(|ui| {
+        for (key, side, salt) in [(&mut u.p.xf_a, "Esquerda", "xfA"), (&mut u.p.xf_b, "Direita", "xfB")] {
+            let name = ThemeId::from_key(key).map(|t| t.def().name).unwrap_or("?");
+            egui::ComboBox::from_id_salt(salt).width(160.0).selected_text(format!("{side}: {name}")).show_ui(ui, |ui| {
+                for t in ORDER {
+                    if ui.selectable_label(key == t.key(), t.def().name).clicked() {
+                        *key = t.key().to_string();
+                        u.actions.push(Action::XfChanged);
+                    }
+                }
+            });
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Exportar mapeamento").clicked() {
+            u.actions.push(Action::MidiExport);
+        }
+        if ui.button("Importar").clicked() {
+            u.actions.push(Action::MidiImport);
+        }
+    });
+    ui.label(RichText::new("O mapeamento fica salvo na config. O arquivo pulso-ddj-flx4.json é o mesmo da versão web.").small().color(DIM));
+
     // ---------- mídia ----------
     ui.separator();
     ui.label(RichText::new("Mídia").strong());
@@ -375,6 +436,117 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.label(RichText::new("Atalhos: H painel · F tela cheia · 1–4 temas (Shift = corte seco) · K caleidoscópio").small().color(DIM));
     ui.label(RichText::new("Flash e strobo podem incomodar pessoas fotossensíveis; o flash tem limite e o strobo fica em no máximo 8 Hz.").small().color(DIM));
     ui.add_space(12.0);
+}
+
+/// Modal "Ver mapa da FLX4": diagrama esquemático; cada controle acende ao receber sinal.
+fn flx_window(ctx: &egui::Context, u: &mut UiCtx) {
+    let mut open = true;
+    egui::Window::new("Mapa da DDJ-FLX4").open(&mut open).default_width(1000.0).resizable(true).collapsible(false).show(ctx, |ui| {
+        ui.label(
+            RichText::new("Clique num controle para ver o que ele faz no visual. Mexa na controladora e o controle acende aqui. Contorno azul: já mapeado. Amarelo: clique em Aprender e aperte o botão na FLX4.")
+                .small()
+                .color(DIM),
+        );
+        let w = ui.available_width().max(400.0);
+        let s = w / 1000.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 520.0 * s), egui::Sense::click());
+        let o = rect.min;
+        let pt = |x: f32, y: f32| egui::pos2(o.x + x * s, o.y + y * s);
+        let painter = ui.painter_at(rect);
+        painter.rect(
+            egui::Rect::from_min_max(pt(10.0, 10.0), pt(990.0, 510.0)),
+            26.0 * s,
+            Color32::from_rgb(0x14, 0x10, 0x1b),
+            egui::Stroke::new(2.0_f32, Color32::from_rgb(0x2c, 0x25, 0x36)),
+            egui::StrokeKind::Inside,
+        );
+        let small = egui::FontId::proportional((10.5 * s).max(8.0));
+        for (t, x, y) in [("DECK 1", 205.0, 60.0), ("DECK 2", 795.0, 60.0), ("MIXER", 500.0, 62.0), ("BEAT FX", 560.0, 36.0)] {
+            painter.text(pt(x, y), egui::Align2::CENTER_CENTER, t, small.clone(), Color32::from_rgb(0x8f, 0x86, 0xa0));
+        }
+        let ctl = &*u.ctl;
+        let cyan = Color32::from_rgb(0x22, 0xe6, 0xff);
+        let mut hit_idx = None;
+        let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
+        for (i, c) in ctl.preset.ctls.iter().enumerate() {
+            let fill = if ctl.is_lit(i) { cyan } else { Color32::from_rgb(0x1f, 0x1a, 0x28) };
+            let learning = ctl.learning == Some(i);
+            let stroke = if *u.sel_ctl == Some(i) {
+                egui::Stroke::new(3.0_f32, Color32::WHITE)
+            } else if learning || !ctl.preset.has_map(i) {
+                egui::Stroke::new(1.5_f32, Color32::from_rgb(0xff, 0xd6, 0xa0))
+            } else {
+                egui::Stroke::new(1.5_f32, cyan)
+            };
+            let text_col = if ctl.is_lit(i) { Color32::BLACK } else { Color32::from_rgb(0xd9, 0xd1, 0xe6) };
+            match c.shape {
+                Shape::Rect { x, y, w: rw, h: rh } => {
+                    let r = egui::Rect::from_min_max(pt(x, y), pt(x + rw, y + rh));
+                    painter.rect(r, (rh / 3.0).min(8.0) * s, fill, stroke, egui::StrokeKind::Inside);
+                    if rh > rw {
+                        // texto vertical (TEMPO, fader do canal)
+                        let g = painter.layout_no_wrap(c.label.clone(), small.clone(), text_col);
+                        let sz = g.size();
+                        let pos = r.center() + egui::vec2(-sz.y / 2.0, sz.x / 2.0);
+                        painter.add(egui::epaint::TextShape::new(pos, g, text_col).with_angle(-std::f32::consts::FRAC_PI_2));
+                    } else {
+                        painter.text(r.center(), egui::Align2::CENTER_CENTER, &c.label, small.clone(), text_col);
+                    }
+                    if click.is_some_and(|p| r.contains(p)) {
+                        hit_idx = Some(i);
+                    }
+                }
+                Shape::Circle { x, y, r } => {
+                    painter.circle(pt(x, y), r * s, fill, stroke);
+                    let ty = if r < 22.0 { y + r + 8.0 } else { y };
+                    let tc = if r < 22.0 { Color32::from_rgb(0xd9, 0xd1, 0xe6) } else { text_col };
+                    painter.text(pt(x, ty), egui::Align2::CENTER_CENTER, &c.label, small.clone(), tc);
+                    if click.is_some_and(|p| p.distance(pt(x, y)) <= r * s) {
+                        hit_idx = Some(i);
+                    }
+                }
+            }
+        }
+        if let Some(i) = hit_idx {
+            *u.sel_ctl = Some(i);
+        }
+        let sel = u.sel_ctl.or_else(|| ctl.preset.index("jog0"));
+        let Some(i) = sel else { return };
+        let c = &u.ctl.preset.ctls[i];
+        egui::Frame::NONE.fill(Color32::from_white_alpha(12)).corner_radius(12.0).inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(&c.name).strong().size(15.0));
+            ui.label(&c.fx);
+            let learned = u.ctl.preset.learned.get(&c.id).copied();
+            let code = if c.base == "pad" {
+                format!("Pads: notas 0x97 (deck 1) / 0x99 (deck 2), SHIFT 0x98 / 0x9A. O modo vem da faixa da nota: {}.", PADMODES.join(", "))
+            } else if !c.msgs.is_empty() {
+                let l: Vec<String> = c.msgs.iter().map(|(st, d1, v)| format!("{}{}", fmt_key((*st, *d1)), if v.is_empty() { String::new() } else { format!(" {v}") })).collect();
+                format!("MIDI: {}", l.join(" · "))
+            } else if let Some(k) = learned {
+                format!("MIDI aprendido: {}", fmt_key(k))
+            } else {
+                "A mensagem deste botão não é documentada; clique em Aprender e depois aperte o botão na FLX4.".into()
+            };
+            ui.label(RichText::new(code).small().monospace().color(DIM));
+            if c.learnable() {
+                ui.horizontal(|ui| {
+                    let learning = u.ctl.learning == Some(i);
+                    let txt = if learning { "Aperte o botão na FLX4…" } else if learned.is_some() { "Aprender de novo" } else { "Aprender" };
+                    if ui.button(txt).clicked() {
+                        u.ctl.learning = if learning { None } else { Some(i) };
+                    }
+                    if learned.is_some() && ui.button("Esquecer").clicked() {
+                        u.actions.push(Action::Forget(i));
+                    }
+                });
+            }
+        });
+    });
+    if !open {
+        *u.show_map = false;
+        u.ctl.learning = None;
+    }
 }
 
 fn label_of(ms: &[MonInfo], name: &str) -> String {

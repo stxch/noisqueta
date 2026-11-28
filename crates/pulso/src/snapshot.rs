@@ -25,6 +25,39 @@ pub struct Snap {
     pub from: Option<ThemeId>,
     pub mode: u8,
     pub p: f32,
+    /// Estado da FLX4 para o passe final (`--ms "a1=1,p1=2,..."`).
+    pub ms: pulso_midi::Ms,
+}
+
+/// Lê `--ms`: chaves com os nomes do `MS` do web.
+fn parse_ms(s: &str, ms: &mut pulso_midi::Ms) -> Result<()> {
+    for kv in s.split(',').filter(|x| !x.is_empty()) {
+        let (k, v) = kv.split_once('=').ok_or_else(|| anyhow!("--ms: use chave=valor"))?;
+        let v: f32 = v.parse().with_context(|| format!("--ms {k}"))?;
+        match k {
+            "filt" => ms.filt = v,
+            "tens" => ms.tens = v,
+            "int" => ms.int = v,
+            "boom" => ms.boom = v,
+            "hit" => ms.hit = v,
+            "rot" => ms.rot = v,
+            "rad" => ms.rad = v,
+            "hueJ" => ms.hue_j = v,
+            "mirX" => ms.mir_x = v > 0.5,
+            "mirY" => ms.mir_y = v > 0.5,
+            "p1" => ms.p1 = v as u8,
+            "a1" => ms.a1 = v,
+            "fxType" => ms.fx.kind = v as u8,
+            "fxA" => ms.fx.a = v,
+            "rate" => ms.rate = v,
+            "blackS" => ms.black_s = v,
+            "offX" => ms.off_x = v,
+            "trimC" => ms.trim_c = v,
+            "grainB" => ms.grain_b = v,
+            _ => return Err(anyhow!("--ms: chave desconhecida {k}")),
+        }
+    }
+    Ok(())
 }
 
 pub fn parse(args: &[String]) -> Result<Snap> {
@@ -42,6 +75,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
         from: None,
         mode: 0,
         p: 0.5,
+        ms: pulso_midi::Ms::default(),
     };
     let mut it = args.iter();
     while let Some(k) = it.next() {
@@ -77,6 +111,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
             }
             "--mode" => s.mode = v()?.parse()?,
             "--p" => s.p = f(v()?)?,
+            "--ms" => parse_ms(&v()?, &mut s.ms)?,
             _ => return Err(anyhow!("opção desconhecida: {k}")),
         }
     }
@@ -143,7 +178,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let x = s.p.clamp(0.0, 1.0);
         TrFrame {
             from,
-            from_tu: vis.theme_uniforms(&s.sig, &Params::default().params_of(from), false),
+            from_tu: vis.theme_uniforms(&s.sig, &Params::default().params_of(from), false, 0.0),
             mode: s.mode.min(8),
             p: x * x * (3.0 - 2.0 * x),
             t: s.t % 3600.0,
@@ -154,7 +189,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }),
         }
     });
-    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false), ou: vis.out_uniforms(&s.sig, &p), tr };
+    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false, 0.0), ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
     let t0 = std::time::Instant::now();
     for _ in 0..s.frames.max(1) {

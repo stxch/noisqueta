@@ -1,0 +1,8 @@
+[
+  {"id": "ms-kal-rgb-filtro", "theme": "psy", "image": "refs/ref-01-e72df635-image.jpg", "t": 15, "b": 0.6, "m": 0.5, "h": 0.5, "beat": 0.4, "sn": 0, "sc": 0, "bc": 4, "hue": 0.2, "rot": 0.5,
+   "ms": {"p1": 2, "a1": 1, "fxType": 4, "fxA": 0.8, "filt": -0.6, "hueJ": 0.3, "mirX": 1, "int": 1, "rate": 2}},
+  {"id": "ms-mosaico-zoom-boom", "theme": "xerox", "image": "refs/ref-10-7ca4f6a4-image.png", "t": 15, "b": 0.8, "m": 0.5, "h": 0.7, "beat": 0.6, "sn": 0, "sc": 0, "bc": 4, "hue": 0.2, "rot": 0.5,
+   "ms": {"p1": 5, "a1": 0.7, "fxType": 6, "fxA": 0.6, "filt": 0.7, "tens": 0.6, "boom": 0.5, "rot": 0.8, "rad": 0.4, "offX": 0.06, "hit": 0.5, "trimC": 0.5, "grainB": 0.4, "int": 1, "rate": 2}},
+  {"id": "ms-strobo-corte-espelho", "theme": "simas", "image": null, "t": 15.1, "b": 0.5, "m": 0.5, "h": 0.5, "beat": 0.2, "sn": 0, "sc": 0, "bc": 4, "hue": 0.2, "rot": 0.5,
+   "ms": {"p1": 0, "a1": 1, "fxType": 7, "fxA": 0.7, "mirY": 1, "blackS": 0.3, "int": 0.7, "rate": 4}}
+]
