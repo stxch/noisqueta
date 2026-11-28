@@ -1,0 +1,696 @@
+//! Duas janelas no mesmo device wgpu:
+//! - controle (egui) no notebook, com preview pequeno, ~30 fps, sem esperar vsync;
+//! - saída sem interface, em tela cheia no monitor escolhido, com vsync (Fifo).
+//!
+//! O visual é renderizado uma vez por quadro na resolução da saída e copiado
+//! para a janela de saída e para o preview.
+
+use crate::ui::{self, Action, MonInfo, Stats, UiCtx};
+use crate::vis::Vis;
+use anyhow::{Context, Result};
+use pulso_audio::{AudioEngine, AudioStatus, DeviceInfo, DeviceKind, Source};
+use pulso_core::{Params, Signals, ThemeId, ORDER};
+use pulso_render::{Frame, Renderer};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+pub fn run() -> Result<()> {
+    let el = EventLoop::new()?;
+    el.set_control_flow(ControlFlow::Poll);
+    let mut app = App::new();
+    el.run_app(&mut app)?;
+    app.p.save();
+    Ok(())
+}
+
+struct Surf {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Surf {
+    fn new(instance: &wgpu::Instance, adapter: &wgpu::Adapter, device: &wgpu::Device, window: Arc<Window>, vsync: bool) -> Result<Self> {
+        let surface = instance.create_surface(window.clone())?;
+        let caps = surface.get_capabilities(adapter);
+        // formato sem sRGB: os valores do shader vão crus para a tela, como no WebGL
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb() && matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .unwrap_or(caps.formats[0]);
+        let present_mode = if vsync {
+            wgpu::PresentMode::Fifo
+        } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else if caps.present_modes.contains(&wgpu::PresentMode::Immediate) {
+            wgpu::PresentMode::Immediate
+        } else {
+            wgpu::PresentMode::Fifo
+        };
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode,
+            // 1 quadro na fila: menos latência entre o som e a imagem
+            desired_maximum_frame_latency: 1,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        surface.configure(device, &config);
+        Ok(Self { window, surface, config })
+    }
+
+    fn resize(&mut self, device: &wgpu::Device) {
+        let s = self.window.inner_size();
+        if s.width == 0 || s.height == 0 {
+            return;
+        }
+        if s.width != self.config.width || s.height != self.config.height {
+            self.config.width = s.width;
+            self.config.height = s.height;
+            self.surface.configure(device, &self.config);
+        }
+    }
+
+    fn acquire(&mut self, device: &wgpu::Device) -> Option<wgpu::SurfaceTexture> {
+        let s = self.window.inner_size();
+        if s.width == 0 || s.height == 0 {
+            return None; // minimizada
+        }
+        self.resize(device);
+        match self.surface.get_current_texture() {
+            Ok(t) => Some(t),
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(device, &self.config);
+                self.surface.get_current_texture().ok()
+            }
+            Err(e) => {
+                log::debug!("surface: {e}");
+                None
+            }
+        }
+    }
+}
+
+struct Preview {
+    tex: wgpu::Texture,
+    raw: wgpu::TextureView,
+    id: egui::TextureId,
+    aspect: f32,
+}
+
+fn preview_texture(device: &wgpu::Device, aspect: f32) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+    let w = 640u32;
+    let h = ((w as f32 / aspect.max(0.1)).round() as u32).clamp(64, 1280);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("preview"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+    let raw = tex.create_view(&Default::default());
+    // o egui trata a textura como linear e converte de volta para gamma; lendo pela
+    // view sRGB os valores voltam exatamente como o shader escreveu
+    let srgb = tex.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() });
+    (tex, raw, srgb)
+}
+
+struct Gpu {
+    // mantidos vivos junto com as surfaces (e para recriar surfaces na fase 7)
+    #[allow(dead_code)]
+    instance: wgpu::Instance,
+    #[allow(dead_code)]
+    adapter: wgpu::Adapter,
+    gpu_name: String,
+    renderer: Renderer,
+    ctrl: Surf,
+    out: Surf,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_rend: egui_wgpu::Renderer,
+    preview: Preview,
+}
+
+enum MediaMsg {
+    Image { name: String, w: u32, h: u32, rgba: Vec<u8> },
+    Error(String),
+}
+
+pub struct App {
+    gpu: Option<Gpu>,
+    pub p: Params,
+    audio: AudioEngine,
+    devices: Vec<DeviceInfo>,
+    status: AudioStatus,
+    vis: Vis,
+    sig: Signals,
+    last: Instant,
+    last_ctrl: Instant,
+    stats: Stats,
+    acc: (u32, f32, f32, Instant), // quadros, soma ms, pior ms, início da janela
+    monitors: Vec<MonInfo>,
+    handles: Vec<winit::monitor::MonitorHandle>,
+    out_on: Option<String>,
+    mon_check: Instant,
+    dirty: bool,
+    last_save: Instant,
+    media_tx: mpsc::Sender<MediaMsg>,
+    media_rx: mpsc::Receiver<MediaMsg>,
+    media_name: Option<String>,
+    show_panel: bool,
+    msg: String,
+    msg_until: Instant,
+    mods: ModifiersState,
+    log_n: u32,
+}
+
+fn source_of(p: &Params) -> Source {
+    match p.audio.kind.as_str() {
+        "loopback" => Source::Device { kind: DeviceKind::Loopback, name: p.audio.device.clone() },
+        "input" => Source::Device { kind: DeviceKind::Input, name: p.audio.device.clone() },
+        _ => Source::Demo,
+    }
+}
+
+impl App {
+    fn new() -> Self {
+        let p = Params::load();
+        let audio = AudioEngine::start(source_of(&p));
+        audio.set_sens([p.s_b, p.s_m, p.s_h]);
+        let (media_tx, media_rx) = mpsc::channel();
+        let now = Instant::now();
+        Self {
+            gpu: None,
+            p,
+            audio,
+            devices: pulso_audio::list_devices(),
+            status: AudioStatus::default(),
+            vis: Vis::default(),
+            sig: Signals::default(),
+            last: now,
+            last_ctrl: now,
+            stats: Stats::default(),
+            acc: (0, 0.0, 0.0, now),
+            monitors: vec![],
+            handles: vec![],
+            out_on: None,
+            mon_check: now,
+            dirty: false,
+            last_save: now,
+            media_tx,
+            media_rx,
+            media_name: None,
+            show_panel: true,
+            msg: String::new(),
+            msg_until: now,
+            mods: ModifiersState::empty(),
+            log_n: 0,
+        }
+    }
+
+    fn flash_msg(&mut self, m: impl Into<String>) {
+        self.msg = m.into();
+        self.msg_until = Instant::now() + Duration::from_secs(4);
+    }
+
+    fn init_gpu(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let ctrl_w = Arc::new(
+            el.create_window(
+                Window::default_attributes()
+                    .with_title("Pulso · controle")
+                    .with_inner_size(winit::dpi::LogicalSize::new(1180.0, 760.0)),
+            )?,
+        );
+        let out_w = Arc::new(
+            el.create_window(
+                Window::default_attributes().with_title("Pulso · saída").with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0)),
+            )?,
+        );
+        let mut instance = pulso_render::instance();
+        let probe = instance.create_surface(out_w.clone())?;
+        let adapter = match pulso_render::request_adapter(Some(&probe), &instance) {
+            Ok(a) => a,
+            Err(e) => {
+                log::warn!("DX12 indisponível ({e}); tentando outros backends");
+                drop(probe);
+                instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+                let probe = instance.create_surface(out_w.clone())?;
+                pulso_render::request_adapter(Some(&probe), &instance).context("nenhuma GPU compatível")?
+            }
+        };
+        let info = adapter.get_info();
+        let gpu_name = format!("{} ({:?})", info.name, info.backend);
+        log::info!("GPU: {gpu_name}");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), ..Default::default() }))?;
+
+        let out = Surf::new(&instance, &adapter, &device, out_w, true)?;
+        let ctrl = Surf::new(&instance, &adapter, &device, ctrl_w.clone(), false)?;
+        let (rw, rh) = self.render_size(out.config.width, out.config.height);
+        let renderer = Renderer::new(device.clone(), queue, rw, rh)?;
+
+        let egui_ctx = egui::Context::default();
+        ui::style(&egui_ctx);
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &ctrl_w,
+            Some(ctrl_w.scale_factor() as f32),
+            None,
+            Some(device.limits().max_texture_dimension_2d as usize),
+        );
+        let mut egui_rend = egui_wgpu::Renderer::new(&device, ctrl.config.format, egui_wgpu::RendererOptions { dithering: false, ..Default::default() });
+        let aspect = rw as f32 / rh as f32;
+        let (tex, raw, srgb) = preview_texture(&device, aspect);
+        let id = egui_rend.register_native_texture(&device, &srgb, wgpu::FilterMode::Linear);
+        self.gpu = Some(Gpu {
+            instance,
+            adapter,
+            gpu_name,
+            renderer,
+            ctrl,
+            out,
+            egui_ctx,
+            egui_state,
+            egui_rend,
+            preview: Preview { tex, raw, id, aspect },
+        });
+        self.refresh_monitors(el);
+        self.apply_output();
+        Ok(())
+    }
+
+    fn render_size(&self, w: u32, h: u32) -> (u32, u32) {
+        (((w as f32) * self.p.q).round().max(2.0) as u32, ((h as f32) * self.p.q).round().max(2.0) as u32)
+    }
+
+    fn refresh_monitors(&mut self, el: &ActiveEventLoop) {
+        self.handles = el.available_monitors().collect();
+        self.monitors = self
+            .handles
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let name = m.name().unwrap_or_else(|| format!("tela {}", i + 1));
+                let s = m.size();
+                let hz = m.refresh_rate_millihertz().map(|r| format!(" @ {:.0} Hz", r as f32 / 1000.0)).unwrap_or_default();
+                let short = name.trim_start_matches(r"\\.\");
+                MonInfo { label: format!("{short} · {}×{}{hz}", s.width, s.height), name }
+            })
+            .collect();
+    }
+
+    /// Monitor da saída: o escolhido, ou o primeiro que não é o do painel.
+    fn output_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
+        let g = self.gpu.as_ref()?;
+        if !self.p.output.monitor.is_empty() {
+            return self.handles.iter().find(|m| m.name().as_deref() == Some(self.p.output.monitor.as_str())).cloned();
+        }
+        let ctrl_mon = g.ctrl.window.current_monitor().and_then(|m| m.name());
+        self.handles.iter().find(|m| m.name() != ctrl_mon).cloned()
+    }
+
+    fn apply_output(&mut self) {
+        let target = if self.p.output.fullscreen { self.output_monitor() } else { None };
+        let Some(g) = self.gpu.as_ref() else { return };
+        match target {
+            Some(m) => {
+                let name = m.name();
+                g.out.window.set_fullscreen(Some(Fullscreen::Borderless(Some(m))));
+                g.out.window.set_cursor_visible(false);
+                log::info!("saída em tela cheia em {name:?}");
+                self.out_on = name;
+            }
+            None => {
+                g.out.window.set_fullscreen(None);
+                g.out.window.set_cursor_visible(true);
+                self.out_on = None;
+                if self.p.output.fullscreen && self.handles.len() < 2 {
+                    self.flash_msg("Só uma tela conectada: a saída fica em janela. Ligue o projetor (Win+P → Estender).");
+                }
+            }
+        }
+    }
+
+    /// Projetor conectado/desconectado com o set rodando.
+    fn check_monitors(&mut self, el: &ActiveEventLoop) {
+        if self.mon_check.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.mon_check = Instant::now();
+        let before: Vec<_> = self.monitors.iter().map(|m| m.name.clone()).collect();
+        self.refresh_monitors(el);
+        let after: Vec<_> = self.monitors.iter().map(|m| m.name.clone()).collect();
+        if before != after {
+            log::info!("monitores mudaram: {after:?}");
+            let want = if self.p.output.fullscreen { self.output_monitor().and_then(|m| m.name()) } else { None };
+            if want != self.out_on {
+                self.apply_output();
+                if self.out_on.is_none() && self.p.output.fullscreen {
+                    self.flash_msg("Projetor desconectado: saída voltou para uma janela.");
+                } else if self.out_on.is_some() {
+                    self.flash_msg("Projetor conectado: saída em tela cheia.");
+                }
+            }
+        }
+    }
+
+    fn set_theme(&mut self, t: ThemeId) {
+        if !t.available() {
+            self.flash_msg(format!("O tema {} chega na fase 2.", t.def().name));
+            return;
+        }
+        if t != self.p.theme_id() {
+            self.p.apply_theme(t);
+            self.dirty = true;
+        }
+    }
+
+    fn open_image_dialog(&self) {
+        let tx = self.media_tx.clone();
+        // diálogo e decodificação fora da thread principal: o visual não trava
+        std::thread::spawn(move || {
+            let f = rfd::FileDialog::new().add_filter("Imagens", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file();
+            if let Some(path) = f {
+                load_image(path, tx);
+            }
+        });
+    }
+
+    fn handle_action(&mut self, a: Action) {
+        match a {
+            Action::SetSource(s) => {
+                match &s {
+                    Source::Demo => {
+                        self.p.audio.kind = "demo".into();
+                    }
+                    Source::Device { kind, name } => {
+                        self.p.audio.kind = if *kind == DeviceKind::Loopback { "loopback" } else { "input" }.into();
+                        self.p.audio.device = name.clone();
+                    }
+                }
+                self.audio.set_source(s);
+                self.dirty = true;
+            }
+            Action::RefreshDevices => self.devices = pulso_audio::list_devices(),
+            Action::SetTheme(t) => self.set_theme(t),
+            Action::ResetTheme => {
+                self.p.reset_theme();
+                self.dirty = true;
+            }
+            Action::OpenImage => self.open_image_dialog(),
+            Action::ClearMedia => {
+                if let Some(g) = self.gpu.as_mut() {
+                    g.renderer.clear_media();
+                }
+                self.media_name = None;
+            }
+            Action::SetMonitor(m) => {
+                self.p.output.monitor = m;
+                self.p.output.fullscreen = true;
+                self.apply_output();
+                self.dirty = true;
+            }
+            Action::ToggleFullscreen => self.toggle_fullscreen(),
+            Action::QualityChanged => self.dirty = true,
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.p.output.fullscreen = !self.p.output.fullscreen;
+        self.apply_output();
+        self.dirty = true;
+    }
+
+    fn on_key(&mut self, ev: &KeyEvent) {
+        if ev.state != ElementState::Pressed || ev.repeat {
+            return;
+        }
+        let PhysicalKey::Code(code) = ev.physical_key else { return };
+        let digit = match code {
+            KeyCode::Digit1 => Some(0),
+            KeyCode::Digit2 => Some(1),
+            KeyCode::Digit3 => Some(2),
+            KeyCode::Digit4 => Some(3),
+            _ => None,
+        };
+        if let Some(i) = digit {
+            self.set_theme(ORDER[i]);
+            return;
+        }
+        match code {
+            KeyCode::KeyH => self.show_panel = !self.show_panel,
+            KeyCode::KeyF => self.toggle_fullscreen(),
+            KeyCode::Escape if self.p.output.fullscreen => self.toggle_fullscreen(),
+            KeyCode::KeyK => {
+                self.p.cur.kal = if self.p.cur.kal > 1.5 { 0.0 } else { 8.0 };
+                self.dirty = true;
+            }
+            KeyCode::KeyW | KeyCode::ArrowLeft | KeyCode::ArrowRight => self.flash_msg("Lista de mídias e webcam chegam na fase 6."),
+            _ => {}
+        }
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f32().min(0.05);
+        self.last = now;
+
+        // mídia carregada em segundo plano
+        while let Ok(m) = self.media_rx.try_recv() {
+            match m {
+                MediaMsg::Image { name, w, h, rgba } => {
+                    if let Some(g) = self.gpu.as_mut() {
+                        g.renderer.set_media_rgba(w, h, &rgba);
+                    }
+                    self.media_name = Some(name);
+                }
+                MediaMsg::Error(e) => self.flash_msg(e),
+            }
+        }
+
+        self.sig = self.audio.signals();
+        let tp = self.p.cur.clone();
+        self.vis.update(dt, &self.sig, &tp);
+        let theme = self.p.theme_id();
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, &tp, false), ou: self.vis.out_uniforms(&self.sig, &tp) };
+
+        let (rw, rh) = {
+            let Some(g) = self.gpu.as_ref() else { return };
+            let s = g.out.window.inner_size();
+            if s.width > 0 && s.height > 0 { self.render_size(s.width, s.height) } else { g.renderer.size() }
+        };
+        let t_cpu = Instant::now();
+        let g = self.gpu.as_mut().unwrap();
+        g.renderer.resize(rw, rh);
+        let device = g.renderer.device().clone();
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("quadro") });
+        g.renderer.render(&mut enc, &frame);
+        let st = g.out.acquire(&device);
+        if let Some(st) = &st {
+            let view = st.texture.create_view(&Default::default());
+            g.renderer.blit(&mut enc, &view, g.out.config.format);
+        }
+        g.renderer.queue().submit([enc.finish()]);
+        if let Some(st) = st {
+            g.out.window.pre_present_notify();
+            st.present();
+        }
+        let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
+
+        // estatísticas a cada meio segundo
+        self.acc.0 += 1;
+        self.acc.1 += dt * 1000.0;
+        self.acc.2 = self.acc.2.max(dt * 1000.0);
+        let span = self.acc.3.elapsed().as_secs_f32();
+        if span >= 0.5 {
+            self.stats = Stats { fps: self.acc.0 as f32 / span, frame_ms: self.acc.1 / self.acc.0 as f32, worst_ms: self.acc.2, render_w: rw, render_h: rh };
+            self.acc = (0, 0.0, 0.0, Instant::now());
+            self.log_n += 1;
+            if self.log_n % 10 == 1 {
+                log::info!(
+                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · cpu {ms:.2} ms · {rw}×{rh} · saída {:?} · grave {:.2} kicks {}",
+                    self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count
+                );
+            }
+        }
+
+        // painel a ~30 fps
+        if self.last_ctrl.elapsed() >= Duration::from_millis(33) {
+            self.last_ctrl = Instant::now();
+            self.draw_ctrl();
+        }
+
+        if self.dirty && self.last_save.elapsed() > Duration::from_secs(1) {
+            self.audio.set_sens([self.p.s_b, self.p.s_m, self.p.s_h]);
+            self.p.save();
+            self.dirty = false;
+            self.last_save = Instant::now();
+        }
+    }
+
+    fn draw_ctrl(&mut self) {
+        self.status = self.audio.status();
+        if self.msg_until < Instant::now() {
+            self.msg.clear();
+        }
+        let Some(g) = self.gpu.as_mut() else { return };
+        let device = g.renderer.device().clone();
+        // preview acompanha o formato da saída
+        let (rw, rh) = g.renderer.size();
+        let aspect = rw as f32 / rh as f32;
+        if (aspect - g.preview.aspect).abs() > 0.01 {
+            let (tex, raw, srgb) = preview_texture(&device, aspect);
+            g.egui_rend.update_egui_texture_from_wgpu_texture(&device, &srgb, wgpu::FilterMode::Linear, g.preview.id);
+            g.preview = Preview { tex, raw, id: g.preview.id, aspect };
+        }
+        let _ = &g.preview.tex;
+        let Some(st) = g.ctrl.acquire(&device) else { return };
+
+        let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
+        let mut u = UiCtx {
+            p: &mut self.p,
+            sig: &self.sig,
+            status: &self.status,
+            devices: &self.devices,
+            monitors: &self.monitors,
+            out_monitor: self.out_on.as_deref().map(|n| n.trim_start_matches(r"\\.\")),
+            preview: g.preview.id,
+            preview_aspect: aspect,
+            stats: self.stats,
+            media_name: self.media_name.as_deref(),
+            show_panel: self.show_panel,
+            msg: &self.msg,
+            gpu: &g.gpu_name,
+            actions: Vec::new(),
+            changed: false,
+        };
+        let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
+        let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);
+        g.egui_state.handle_platform_output(&g.ctrl.window, out.platform_output);
+        let tris = g.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
+        let queue = g.renderer.queue().clone();
+        for (id, delta) in &out.textures_delta.set {
+            g.egui_rend.update_texture(&device, &queue, *id, delta);
+        }
+        let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [g.ctrl.config.width, g.ctrl.config.height], pixels_per_point: out.pixels_per_point };
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("painel") });
+        g.renderer.blit(&mut enc, &g.preview.raw, wgpu::TextureFormat::Rgba8Unorm);
+        let cmds = g.egui_rend.update_buffers(&device, &queue, &mut enc, &tris, &sd);
+        let view = st.texture.create_view(&Default::default());
+        {
+            let mut rp = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                })
+                .forget_lifetime();
+            g.egui_rend.render(&mut rp, &tris, &sd);
+        }
+        queue.submit(cmds.into_iter().chain([enc.finish()]));
+        g.ctrl.window.pre_present_notify();
+        st.present();
+        for id in &out.textures_delta.free {
+            g.egui_rend.free_texture(id);
+        }
+        if changed {
+            self.dirty = true;
+        }
+        for a in actions {
+            self.handle_action(a);
+        }
+    }
+}
+
+fn load_image(path: std::path::PathBuf, tx: mpsc::Sender<MediaMsg>) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match image::open(&path) {
+        Ok(img) => {
+            // limita o tamanho para não estourar a memória de vídeo
+            let img = if img.width().max(img.height()) > 4096 { img.resize(4096, 4096, image::imageops::FilterType::Triangle) } else { img };
+            let rgba = img.to_rgba8();
+            let _ = tx.send(MediaMsg::Image { name, w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw() });
+        }
+        Err(e) => {
+            let _ = tx.send(MediaMsg::Error(format!("Não consegui abrir {name}: {e}")));
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gpu.is_none() {
+            if let Err(e) = self.init_gpu(el) {
+                log::error!("falha ao iniciar a GPU: {e:#}");
+                el.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(g) = self.gpu.as_mut() else { return };
+        let is_ctrl = id == g.ctrl.window.id();
+        let mut consumed = false;
+        if is_ctrl {
+            let r = g.egui_state.on_window_event(&g.ctrl.window, &event);
+            consumed = r.consumed;
+        }
+        match &event {
+            WindowEvent::CloseRequested => {
+                self.p.save();
+                el.exit();
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event: ev, .. } => {
+                let wants = self.gpu.as_ref().map(|g| g.egui_ctx.wants_keyboard_input()).unwrap_or(false);
+                if !(is_ctrl && (consumed || wants)) {
+                    self.on_key(ev);
+                }
+            }
+            WindowEvent::DroppedFile(path) => load_image(path.clone(), self.media_tx.clone()),
+            WindowEvent::RedrawRequested if !is_ctrl => self.frame(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.check_monitors(el);
+        let Some(g) = self.gpu.as_ref() else { return };
+        let s = g.out.window.inner_size();
+        if s.width == 0 || s.height == 0 {
+            // saída minimizada: continua rodando o painel sem girar a CPU à toa
+            self.frame();
+            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
+        } else {
+            el.set_control_flow(ControlFlow::Poll);
+            g.out.window.request_redraw();
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send() {
+    fn is_send<T: Send>() {}
+    is_send::<MediaMsg>();
+}

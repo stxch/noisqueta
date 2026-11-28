@@ -1,0 +1,4 @@
+# A pasta do projeto fica no OneDrive; o build (vários GB) vai para fora dela
+# para o OneDrive não sincronizar nem travar arquivos durante a compilação.
+[build]
+target-dir = "C:/dev/pulso-target"

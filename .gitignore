@@ -1,0 +1,6 @@
+/target
+*.rs.bk
+/snapshots/
+*.mkv
+*.mp4
+/tools/ref-web.html

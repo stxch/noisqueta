@@ -1,0 +1,17 @@
+[package]
+name = "pulso-render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+pulso-core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+anyhow.workspace = true
+
+pollster.workspace = true
+
+[dev-dependencies]
+naga = { version = "27", features = ["wgsl-in"] }

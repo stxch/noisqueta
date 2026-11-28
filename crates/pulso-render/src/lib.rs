@@ -1,0 +1,505 @@
+//! Render do Pulso em wgpu.
+//!
+//! Pipeline por quadro (igual ao web):
+//! tema -> alvo de feedback (ping-pong) -> passe final (FS_OUT) -> textura `final`.
+//! A textura `final` é copiada (blit) para a janela do projetor, para o preview
+//! do painel e, na fase 8, para a gravação. O visual é renderizado uma vez só.
+//!
+//! Tudo em `Rgba8Unorm` sem sRGB, como o WebGL: o rastro depende dessa
+//! quantização de 8 bits e os valores vão crus para a tela.
+
+pub mod uniforms;
+
+use pulso_core::ThemeId;
+use std::collections::HashMap;
+pub use uniforms::{OutUniforms, ThemeUniforms};
+
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+const COMMON: &str = include_str!("shaders/common.wgsl");
+const THEME_HEAD: &str = include_str!("shaders/theme_head.wgsl");
+const OUT: &str = include_str!("shaders/out.wgsl");
+const BLIT: &str = include_str!("shaders/blit.wgsl");
+
+/// Código WGSL de cada tema (fonte procedural + efeito).
+pub fn theme_source(t: ThemeId) -> Option<&'static str> {
+    match t {
+        ThemeId::Xerox => Some(include_str!("shaders/xerox.wgsl")),
+        _ => None,
+    }
+}
+
+/// Monta o shader completo de um tema: comum + cabeçalho + tema.
+pub fn theme_module_source(t: ThemeId) -> Option<String> {
+    theme_source(t).map(|s| format!("{COMMON}\n{THEME_HEAD}\n{s}"))
+}
+
+pub fn out_module_source() -> String {
+    format!("{COMMON}\n{OUT}")
+}
+
+pub fn blit_module_source() -> &'static str {
+    BLIT
+}
+
+struct Target {
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+fn target(device: &wgpu::Device, w: u32, h: u32, label: &str, extra: wgpu::TextureUsages) -> Target {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | extra,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+    let view = tex.create_view(&Default::default());
+    Target { tex, view }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    vs: &str,
+    fs: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn pass<'a>(enc: &'a mut wgpu::CommandEncoder, view: &'a wgpu::TextureView, label: &str) -> wgpu::RenderPass<'a> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    })
+}
+
+/// Entradas de um quadro.
+pub struct Frame {
+    pub theme: ThemeId,
+    pub tu: ThemeUniforms,
+    pub ou: OutUniforms,
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    w: u32,
+    h: u32,
+    sampler: wgpu::Sampler,
+    theme_bgl: wgpu::BindGroupLayout,
+    theme_pipes: HashMap<ThemeId, wgpu::RenderPipeline>,
+    out_bgl: wgpu::BindGroupLayout,
+    out_pipe: wgpu::RenderPipeline,
+    blit_bgl: wgpu::BindGroupLayout,
+    blit_layout: wgpu::PipelineLayout,
+    blit_module: wgpu::ShaderModule,
+    blit_pipes: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    theme_ubuf: wgpu::Buffer,
+    out_ubuf: wgpu::Buffer,
+    fb: [Target; 2],
+    final_: Target,
+    media: Target,
+    media_size: [f32; 2],
+    has_media: bool,
+    /// theme_bg[k] lê fb[k] como feedback (e escreve em fb[1-k])
+    theme_bg: [wgpu::BindGroup; 2],
+    /// out_bg[k] lê fb[k]
+    out_bg: [wgpu::BindGroup; 2],
+    final_bg: wgpu::BindGroup,
+    cur: usize,
+}
+
+impl Renderer {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, w: u32, h: u32) -> anyhow::Result<Self> {
+        let (w, h) = (w.max(2), h.max(2));
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear-clamp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let ubuf_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let samp_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let theme_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("theme-bgl"),
+            entries: &[ubuf_entry, tex_entry(1), tex_entry(2), samp_entry(3)],
+        });
+        let out_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("out-bgl"),
+            entries: &[ubuf_entry, tex_entry(1), samp_entry(2)],
+        });
+        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit-bgl"),
+            entries: &[tex_entry(0), samp_entry(1)],
+        });
+        let layout = |bgl: &wgpu::BindGroupLayout, l: &str| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(l), bind_group_layouts: &[bgl], push_constant_ranges: &[] })
+        };
+        let theme_layout = layout(&theme_bgl, "theme-layout");
+        let out_layout = layout(&out_bgl, "out-layout");
+        let blit_layout = layout(&blit_bgl, "blit-layout");
+
+        let mut theme_pipes = HashMap::new();
+        for t in pulso_core::ORDER {
+            if let Some(src) = theme_module_source(t) {
+                let m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(t.key()), source: wgpu::ShaderSource::Wgsl(src.into()) });
+                theme_pipes.insert(t, pipeline(&device, t.key(), &m, &theme_layout, "vs_main", "fs_main", FORMAT));
+            }
+        }
+        let out_m = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("out"), source: wgpu::ShaderSource::Wgsl(out_module_source().into()) });
+        let out_pipe = pipeline(&device, "out", &out_m, &out_layout, "vs_main", "fs_main", FORMAT);
+        let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) });
+
+        let ubuf = |size, l: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some(l), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+        };
+        let theme_ubuf = ubuf(std::mem::size_of::<ThemeUniforms>() as u64, "theme-u");
+        let out_ubuf = ubuf(std::mem::size_of::<OutUniforms>() as u64, "out-u");
+
+        let media = target(&device, 1, 1, "media", wgpu::TextureUsages::COPY_DST);
+        queue.write_texture(
+            media.tex.as_image_copy(),
+            &[0, 0, 0, 255],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: None },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let fb = [target(&device, w, h, "fb0", wgpu::TextureUsages::empty()), target(&device, w, h, "fb1", wgpu::TextureUsages::empty())];
+        let final_ = target(&device, w, h, "final", wgpu::TextureUsages::COPY_SRC);
+        let (theme_bg, out_bg, final_bg) = Self::bind_groups(&device, &theme_bgl, &out_bgl, &blit_bgl, &theme_ubuf, &out_ubuf, &sampler, &fb, &media, &final_);
+        let mut r = Self {
+            device,
+            queue,
+            w,
+            h,
+            sampler,
+            theme_bgl,
+            theme_pipes,
+            out_bgl,
+            out_pipe,
+            blit_bgl,
+            blit_layout,
+            blit_module,
+            blit_pipes: HashMap::new(),
+            theme_ubuf,
+            out_ubuf,
+            fb,
+            final_,
+            media,
+            media_size: [1.0, 1.0],
+            has_media: false,
+            theme_bg,
+            out_bg,
+            final_bg,
+            cur: 0,
+        };
+        r.clear_feedback();
+        Ok(r)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_groups(
+        device: &wgpu::Device,
+        theme_bgl: &wgpu::BindGroupLayout,
+        out_bgl: &wgpu::BindGroupLayout,
+        blit_bgl: &wgpu::BindGroupLayout,
+        theme_ubuf: &wgpu::Buffer,
+        out_ubuf: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        fb: &[Target; 2],
+        media: &Target,
+        final_: &Target,
+    ) -> ([wgpu::BindGroup; 2], [wgpu::BindGroup; 2], wgpu::BindGroup) {
+        let tbg = |k: usize| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("theme-bg"),
+                layout: theme_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: theme_ubuf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&media.view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fb[k].view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(sampler) },
+                ],
+            })
+        };
+        let obg = |k: usize| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("out-bg"),
+                layout: out_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: out_ubuf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fb[k].view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+                ],
+            })
+        };
+        let fbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("final-bg"),
+            layout: blit_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&final_.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        ([tbg(0), tbg(1)], [obg(0), obg(1)], fbg)
+    }
+
+    fn rebuild_bind_groups(&mut self) {
+        let (a, b, c) = Self::bind_groups(
+            &self.device, &self.theme_bgl, &self.out_bgl, &self.blit_bgl, &self.theme_ubuf, &self.out_ubuf, &self.sampler, &self.fb, &self.media, &self.final_,
+        );
+        self.theme_bg = a;
+        self.out_bg = b;
+        self.final_bg = c;
+    }
+
+    fn clear_feedback(&mut self) {
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        for t in &self.fb {
+            pass(&mut enc, &t.view, "clear");
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+    pub fn has_theme(&self, t: ThemeId) -> bool {
+        self.theme_pipes.contains_key(&t)
+    }
+    pub fn has_media(&self) -> bool {
+        self.has_media
+    }
+    pub fn media_size(&self) -> [f32; 2] {
+        self.media_size
+    }
+
+    /// Muda a resolução interna (recria os alvos; não é chamado por quadro).
+    pub fn resize(&mut self, w: u32, h: u32) {
+        let (w, h) = (w.max(2), h.max(2));
+        if (w, h) == (self.w, self.h) {
+            return;
+        }
+        self.w = w;
+        self.h = h;
+        self.fb = [target(&self.device, w, h, "fb0", wgpu::TextureUsages::empty()), target(&self.device, w, h, "fb1", wgpu::TextureUsages::empty())];
+        self.final_ = target(&self.device, w, h, "final", wgpu::TextureUsages::COPY_SRC);
+        self.rebuild_bind_groups();
+        self.clear_feedback();
+    }
+
+    /// Troca a mídia por uma imagem RGBA8 (linha 0 = topo).
+    pub fn set_media_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        if w == 0 || h == 0 || w > max || h > max || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        if self.media.tex.width() != w || self.media.tex.height() != h || !self.has_media {
+            self.media = target(&self.device, w, h, "media", wgpu::TextureUsages::COPY_DST);
+            self.rebuild_bind_groups();
+        }
+        self.queue.write_texture(
+            self.media.tex.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: None },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.media_size = [w as f32, h as f32];
+        self.has_media = true;
+    }
+
+    pub fn clear_media(&mut self) {
+        self.has_media = false;
+    }
+
+    /// Renderiza um quadro até a textura `final`.
+    pub fn render(&mut self, enc: &mut wgpu::CommandEncoder, f: &Frame) {
+        let src = 1 - self.cur;
+        let dst = self.cur;
+        let mut tu = f.tu;
+        tu.res = [self.w as f32, self.h as f32];
+        tu.texres = self.media_size;
+        tu.has = if self.has_media { 1.0 } else { 0.0 };
+        let mut ou = f.ou;
+        ou.res = tu.res;
+        self.queue.write_buffer(&self.theme_ubuf, 0, bytemuck::bytes_of(&tu));
+        self.queue.write_buffer(&self.out_ubuf, 0, bytemuck::bytes_of(&ou));
+        let pipe = self.theme_pipes.get(&f.theme).or_else(|| self.theme_pipes.get(&ThemeId::Xerox));
+        if let Some(pipe) = pipe {
+            let mut p = pass(enc, &self.fb[dst].view, "theme");
+            p.set_pipeline(pipe);
+            p.set_bind_group(0, &self.theme_bg[src], &[]);
+            p.draw(0..3, 0..1);
+        }
+        {
+            let mut p = pass(enc, &self.final_.view, "out");
+            p.set_pipeline(&self.out_pipe);
+            p.set_bind_group(0, &self.out_bg[dst], &[]);
+            p.draw(0..3, 0..1);
+        }
+        self.cur = src;
+    }
+
+    /// Copia o quadro final para `view` (janela, preview…), escalando.
+    pub fn blit(&mut self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, format: wgpu::TextureFormat) {
+        if !self.blit_pipes.contains_key(&format) {
+            let p = pipeline(&self.device, "blit", &self.blit_module, &self.blit_layout, "vs_blit", "fs_blit", format);
+            self.blit_pipes.insert(format, p);
+        }
+        let pipe = &self.blit_pipes[&format];
+        let mut p = pass(enc, view, "blit");
+        p.set_pipeline(pipe);
+        p.set_bind_group(0, &self.final_bg, &[]);
+        p.draw(0..3, 0..1);
+    }
+
+    /// Lê o quadro final como RGBA8 (para snapshot). Bloqueia até a GPU terminar.
+    pub fn read_final(&self) -> anyhow::Result<Vec<u8>> {
+        let (w, h) = (self.w, self.h);
+        let bpr = (4 * w).div_ceil(256) * 256;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            self.final_.tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((4 * w * h) as usize);
+        for row in 0..h {
+            let s = (row * bpr) as usize;
+            out.extend_from_slice(&data[s..s + (4 * w) as usize]);
+        }
+        drop(data);
+        buf.unmap();
+        Ok(out)
+    }
+}
+
+/// Instância do wgpu. No Windows o padrão é DX12: é o mesmo caminho de
+/// compilação de shader do Chrome (ANGLE -> D3D). No Vulkan da NVIDIA o
+/// compilador reordena as contas do `hash(sin(...)*43758)` e o ruído procedural
+/// ganha bordas quadradas que não existem no web. `WGPU_BACKEND` ainda manda.
+pub fn instance() -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::from_env_or_default();
+    if std::env::var_os("WGPU_BACKEND").is_none() && cfg!(windows) {
+        desc.backends = wgpu::Backends::DX12;
+    }
+    wgpu::Instance::new(&desc)
+}
+
+/// Pede o adaptador de alto desempenho; se o DX12 falhar, tenta os outros backends.
+pub fn request_adapter(surface: Option<&wgpu::Surface<'_>>, inst: &wgpu::Instance) -> anyhow::Result<wgpu::Adapter> {
+    let opts = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: surface };
+    Ok(pollster::block_on(inst.request_adapter(&opts))?)
+}
+
+/// Cria um device sem janela (snapshot e testes), preferindo a GPU dedicada.
+pub fn headless_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
+    let mut inst = instance();
+    let adapter = match request_adapter(None, &inst) {
+        Ok(a) => a,
+        Err(_) => {
+            inst = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+            request_adapter(None, &inst)?
+        }
+    };
+    let info = adapter.get_info();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), ..Default::default() }))?;
+    Ok((device, queue, info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate(src: &str, name: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
+    #[test]
+    fn shaders_validos() {
+        for t in pulso_core::ORDER {
+            if let Some(s) = theme_module_source(t) {
+                validate(&s, t.key());
+            }
+        }
+        validate(&out_module_source(), "out");
+        validate(blit_module_source(), "blit");
+    }
+}

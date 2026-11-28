@@ -1,0 +1,331 @@
+//! Janela de controle (egui): preview, tema, fonte de áudio, cores e níveis,
+//! efeitos, sensibilidade, saída para o projetor e mídia.
+
+use egui::{Color32, RichText};
+use pulso_audio::{AudioStatus, DeviceInfo, DeviceKind, Source};
+use pulso_core::themes::FX;
+use pulso_core::{hex_rgb, rgb_hex, Params, Signals, ThemeId, ORDER};
+
+#[derive(Clone, Debug)]
+pub struct MonInfo {
+    pub name: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub fps: f32,
+    pub frame_ms: f32,
+    pub worst_ms: f32,
+    pub render_w: u32,
+    pub render_h: u32,
+}
+
+pub enum Action {
+    SetSource(Source),
+    RefreshDevices,
+    SetTheme(ThemeId),
+    ResetTheme,
+    OpenImage,
+    ClearMedia,
+    SetMonitor(String),
+    ToggleFullscreen,
+    QualityChanged,
+}
+
+pub struct UiCtx<'a> {
+    pub p: &'a mut Params,
+    pub sig: &'a Signals,
+    pub status: &'a AudioStatus,
+    pub devices: &'a [DeviceInfo],
+    pub monitors: &'a [MonInfo],
+    pub out_monitor: Option<&'a str>,
+    pub preview: egui::TextureId,
+    pub preview_aspect: f32,
+    pub stats: Stats,
+    pub media_name: Option<&'a str>,
+    pub show_panel: bool,
+    pub msg: &'a str,
+    pub gpu: &'a str,
+    pub actions: Vec<Action>,
+    pub changed: bool,
+}
+
+const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
+const CM: Color32 = Color32::from_rgb(0xff, 0xc2, 0x1f);
+const CH: Color32 = Color32::from_rgb(0x22, 0xe6, 0xff);
+const DIM: Color32 = Color32::from_rgb(0xa5, 0x9c, 0xb3);
+
+fn band_color(b: &str) -> Color32 {
+    match b {
+        "grave" => CB,
+        "médio" => CM,
+        "agudo" => CH,
+        _ => DIM,
+    }
+}
+
+pub fn style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = Color32::from_rgb(0x0c, 0x08, 0x14);
+    v.window_fill = Color32::from_rgb(0x0c, 0x08, 0x14);
+    v.extreme_bg_color = Color32::from_rgb(0x05, 0x03, 0x08);
+    v.selection.bg_fill = Color32::from_rgb(0x3a, 0x2a, 0x55);
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.slider_width = 190.0;
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    });
+}
+
+fn meter(ui: &mut egui::Ui, label: &str, v: f32, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).strong());
+        let w = ui.available_width() - 40.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w.max(40.0), 10.0), egui::Sense::hover());
+        let pnt = ui.painter();
+        pnt.rect_filled(rect, 5.0, Color32::from_white_alpha(20));
+        let mut r = rect;
+        r.set_width(rect.width() * (v / 1.2).clamp(0.0, 1.0));
+        pnt.rect_filled(r, 5.0, color);
+        ui.label(RichText::new(format!("{:>3}", (v.min(1.0) * 100.0).round() as i32)).monospace().color(DIM));
+    });
+}
+
+fn color_edit(ui: &mut egui::Ui, hex: &mut String, changed: &mut bool) -> Color32 {
+    let c = hex_rgb(hex);
+    let mut rgb = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8];
+    if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+        *hex = rgb_hex([rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0]);
+        *changed = true;
+    }
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
+    if u.show_panel {
+        egui::SidePanel::right("painel").exact_width(380.0).resizable(false).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| panel(ui, u));
+        });
+    }
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_rgb(5, 3, 8))).show(ctx, |ui| {
+        let avail = ui.available_size();
+        let (mut w, mut h) = (avail.x, avail.x / u.preview_aspect.max(0.1));
+        if h > avail.y - 28.0 {
+            h = avail.y - 28.0;
+            w = h * u.preview_aspect;
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            ui.add(egui::Image::new((u.preview, egui::vec2(w.max(16.0), h.max(9.0)))));
+            let s = u.stats;
+            let out = u.out_monitor.map(|m| format!("projetor: {m}")).unwrap_or_else(|| "saída em janela".into());
+            ui.label(
+                RichText::new(format!(
+                    "{:.0} fps · quadro {:.1} ms (pior {:.1}) · {}×{} · {} · {}",
+                    s.fps, s.frame_ms, s.worst_ms, s.render_w, s.render_h, out, u.gpu
+                ))
+                .monospace()
+                .color(DIM),
+            );
+            if !u.msg.is_empty() {
+                ui.label(RichText::new(u.msg).color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
+            }
+        });
+    });
+}
+
+fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
+    ui.add_space(6.0);
+    ui.heading(RichText::new("Pulso").size(24.0).strong());
+    ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
+
+    // ---------- tema ----------
+    ui.separator();
+    ui.label(RichText::new("Tema").strong());
+    let cur = u.p.theme_id();
+    egui::Grid::new("temas").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+        for (i, t) in ORDER.iter().enumerate() {
+            let d = t.def();
+            let txt = format!("{} · {}\n", i + 1, d.name);
+            let mut job = RichText::new(txt).strong();
+            if *t == cur {
+                job = job.color(Color32::BLACK);
+            }
+            let ok = t.available();
+            let b = egui::Button::new(job).min_size(egui::vec2(170.0, 40.0)).selected(*t == cur);
+            let r = ui.add_enabled(ok, b).on_hover_text(d.genres);
+            let r = if ok { r } else { r.on_disabled_hover_text("chega na fase 2") };
+            if r.clicked() {
+                u.actions.push(Action::SetTheme(*t));
+            }
+            if i % 2 == 1 {
+                ui.end_row();
+            }
+        }
+    });
+    ui.label(RichText::new(cur.def().desc).small());
+    if ui.button("Restaurar padrão do tema").clicked() {
+        u.actions.push(Action::ResetTheme);
+    }
+
+    // ---------- áudio ----------
+    ui.separator();
+    ui.label(RichText::new("Fonte de áudio").strong());
+    let is_demo = u.p.audio.kind == "demo";
+    ui.horizontal(|ui| {
+        if ui.selectable_label(is_demo, "Demonstração").clicked() {
+            u.actions.push(Action::SetSource(Source::Demo));
+        }
+        if ui.button("Atualizar lista").clicked() {
+            u.actions.push(Action::RefreshDevices);
+        }
+    });
+    let sel_text = if is_demo { "escolha um dispositivo…".to_string() } else { u.p.audio.device.clone() };
+    egui::ComboBox::from_id_salt("dev").width(350.0).selected_text(sel_text).show_ui(ui, |ui| {
+        ui.label(RichText::new("Saídas (captura do que toca nelas)").color(DIM).small());
+        for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Loopback) {
+            let on = !is_demo && u.p.audio.kind == "loopback" && u.p.audio.device == d.name;
+            let t = format!("🔁 {}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
+            if ui.selectable_label(on, t).clicked() {
+                u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Loopback, name: d.name.clone() }));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Entradas (mic, VB-Cable…)").color(DIM).small());
+        for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Input) {
+            let on = !is_demo && u.p.audio.kind == "input" && u.p.audio.device == d.name;
+            let t = format!("🎤 {}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
+            if ui.selectable_label(on, t).clicked() {
+                u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Input, name: d.name.clone() }));
+            }
+        }
+    });
+    let st = u.status;
+    let lv = (u.sig.raw * 100.0).round() as i32;
+    let mut line = format!("Fonte: {}", if st.label.is_empty() { "—" } else { &st.label });
+    if !is_demo {
+        line += &format!(" · sinal {lv}%");
+        if st.silent_for > 1.0 {
+            line += " (nada chegando: a saída está parada?)";
+        }
+        if st.sample_rate > 0 {
+            line += &format!(" · {} Hz", st.sample_rate);
+        }
+    }
+    if u.sig.bpm > 0.0 && (is_demo || lv > 0) {
+        line += &format!(" · ~{} BPM", u.sig.bpm.round());
+    }
+    ui.label(RichText::new(line).small().color(DIM));
+    if let Some(e) = &st.error {
+        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+    }
+
+    // ---------- cores e níveis ----------
+    ui.separator();
+    ui.label(RichText::new("Cores e níveis").strong());
+    let mut ch = false;
+    let (sig_b, sig_m, sig_h, sig_s) = (u.sig.bass, u.sig.mid, u.sig.high, u.sig.sn);
+    for (hex, name, v) in [(&mut u.p.cur.c_b, "Grave", sig_b), (&mut u.p.cur.c_m, "Médio", sig_m), (&mut u.p.cur.c_h, "Agudo", sig_h)] {
+        ui.horizontal(|ui| {
+            let c = color_edit(ui, hex, &mut ch);
+            // cor preta some no medidor: usa um cinza
+            let mc = if c.r() as u16 + c.g() as u16 + c.b() as u16 > 60 { c } else { Color32::GRAY };
+            meter(ui, name, v, mc);
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(30.0);
+        meter(ui, "Caixa", sig_s, Color32::from_rgb(0xf1, 0xec, 0xf7));
+    });
+    u.changed |= ch;
+
+    // ---------- efeitos ----------
+    ui.separator();
+    ui.label(RichText::new("Efeitos").strong());
+    let extra = cur.def().extra;
+    for (k, label, band, min, max, step) in FX {
+        let Some(v) = u.p.cur.get_mut(k) else { continue };
+        let name = if k == "solar" { format!("Extra: {extra}") } else { label.to_string() };
+        ui.horizontal(|ui| {
+            ui.label(&name);
+            if !band.is_empty() {
+                ui.label(RichText::new(band).small().color(band_color(band)));
+            }
+        });
+        let s = egui::Slider::new(v, min..=max).step_by(step as f64);
+        let s = if step >= 1.0 { s.custom_formatter(|v, _| if v < 2.0 { "off".into() } else { format!("{v:.0}") }) } else { s.custom_formatter(|v, _| format!("{:.0}%", v * 100.0)) };
+        if ui.add(s).changed() {
+            u.changed = true;
+        }
+    }
+
+    // ---------- sensibilidade ----------
+    ui.separator();
+    ui.label(RichText::new("Sensibilidade").strong());
+    for (v, name, band) in [(&mut u.p.s_b, "Grave", "grave"), (&mut u.p.s_m, "Médio", "médio"), (&mut u.p.s_h, "Agudo", "agudo")] {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).color(band_color(band)));
+            if ui.add(egui::Slider::new(v, 0.2..=3.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                u.changed = true;
+            }
+        });
+    }
+
+    // ---------- saída ----------
+    ui.separator();
+    ui.label(RichText::new("Saída (projetor / TV no HDMI)").strong());
+    let sel = if u.p.output.monitor.is_empty() { "automático (a outra tela)".to_string() } else { label_of(u.monitors, &u.p.output.monitor) };
+    egui::ComboBox::from_id_salt("mon").width(350.0).selected_text(sel).show_ui(ui, |ui| {
+        if ui.selectable_label(u.p.output.monitor.is_empty(), "automático (a outra tela)").clicked() {
+            u.actions.push(Action::SetMonitor(String::new()));
+        }
+        for m in u.monitors {
+            if ui.selectable_label(u.p.output.monitor == m.name, &m.label).clicked() {
+                u.actions.push(Action::SetMonitor(m.name.clone()));
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let txt = if u.p.output.fullscreen { "Sair da tela cheia (F)" } else { "Tela cheia no projetor (F)" };
+        if ui.button(txt).clicked() {
+            u.actions.push(Action::ToggleFullscreen);
+        }
+        let q = [(0.5, "leve"), (0.75, "média"), (1.0, "alta"), (1.5, "máxima")];
+        let cur_q = q.iter().find(|x| (x.0 - u.p.q).abs() < 0.01).map(|x| x.1).unwrap_or("alta");
+        egui::ComboBox::from_id_salt("q").selected_text(format!("Qualidade {cur_q}")).show_ui(ui, |ui| {
+            for (v, n) in q {
+                if ui.selectable_label((v - u.p.q).abs() < 0.01, n).clicked() {
+                    u.p.q = v;
+                    u.actions.push(Action::QualityChanged);
+                }
+            }
+        });
+    });
+    ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook.").small().color(DIM));
+
+    // ---------- mídia ----------
+    ui.separator();
+    ui.label(RichText::new("Mídia").strong());
+    ui.horizontal(|ui| {
+        if ui.button("Abrir imagem…").clicked() {
+            u.actions.push(Action::OpenImage);
+        }
+        if u.media_name.is_some() && ui.button("Tirar").clicked() {
+            u.actions.push(Action::ClearMedia);
+        }
+    });
+    ui.label(RichText::new(match u.media_name {
+        Some(n) => format!("Usando: {n}"),
+        None => "Sem mídia: fundo procedural do tema. Também dá para arrastar uma imagem para a janela.".into(),
+    }).small().color(DIM));
+
+    ui.separator();
+    ui.label(RichText::new("Atalhos: H painel · F tela cheia · 1–4 temas · K caleidoscópio").small().color(DIM));
+    ui.label(RichText::new("Flash e strobo podem incomodar pessoas fotossensíveis; o flash tem limite e o strobo fica em no máximo 8 Hz.").small().color(DIM));
+    ui.add_space(12.0);
+}
+
+fn label_of(ms: &[MonInfo], name: &str) -> String {
+    ms.iter().find(|m| m.name == name).map(|m| m.label.clone()).unwrap_or_else(|| format!("{name} (desconectado)"))
+}

@@ -1,0 +1,258 @@
+//! Parâmetros (objeto `P` do index.html). As chaves do JSON são as mesmas do
+//! `localStorage['pulso-v2']`, para dá pra migrar o estado do web.
+
+use crate::themes::{ThemeId, ORDER};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Ajustes que ficam salvos por tema (`TKEYS`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeParams {
+    #[serde(rename = "cB")]
+    pub c_b: String,
+    #[serde(rename = "cM")]
+    pub c_m: String,
+    #[serde(rename = "cH")]
+    pub c_h: String,
+    pub zoom: f32,
+    pub warp: f32,
+    pub rgb: f32,
+    pub glitch: f32,
+    pub solar: f32,
+    pub mix: f32,
+    pub trail: f32,
+    pub spin: f32,
+    pub flash: f32,
+    pub kal: f32,
+    pub grain: f32,
+    pub contrast: f32,
+}
+
+impl Default for ThemeParams {
+    fn default() -> Self {
+        (ThemeId::Xerox.def().d)()
+    }
+}
+
+impl ThemeParams {
+    /// Acesso por nome, para os sliders genéricos.
+    pub fn get_mut(&mut self, k: &str) -> Option<&mut f32> {
+        Some(match k {
+            "zoom" => &mut self.zoom,
+            "warp" => &mut self.warp,
+            "rgb" => &mut self.rgb,
+            "glitch" => &mut self.glitch,
+            "solar" => &mut self.solar,
+            "mix" => &mut self.mix,
+            "trail" => &mut self.trail,
+            "spin" => &mut self.spin,
+            "flash" => &mut self.flash,
+            "kal" => &mut self.kal,
+            "grain" => &mut self.grain,
+            "contrast" => &mut self.contrast,
+            _ => return None,
+        })
+    }
+}
+
+/// Configuração de áudio do app nativo (não existe no web).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// "demo", "loopback" ou "input".
+    pub kind: String,
+    /// Nome do dispositivo escolhido.
+    pub device: String,
+}
+
+/// Configuração da janela de saída.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    /// Nome do monitor da saída (vazio = o primeiro que não é o do painel).
+    pub monitor: String,
+    pub fullscreen: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { monitor: String::new(), fullscreen: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    pub theme: String,
+    #[serde(flatten)]
+    pub cur: ThemeParams,
+    #[serde(rename = "sB")]
+    pub s_b: f32,
+    #[serde(rename = "sM")]
+    pub s_m: f32,
+    #[serde(rename = "sH")]
+    pub s_h: f32,
+    /// Escala de resolução interna (0.5, 0.75, 1, 1.5).
+    pub q: f32,
+    #[serde(rename = "trMode")]
+    pub tr_mode: String,
+    #[serde(rename = "trDur")]
+    pub tr_dur: u32,
+    #[serde(rename = "trAuto")]
+    pub tr_auto: u32,
+    #[serde(rename = "trKick")]
+    pub tr_kick: bool,
+    pub mirror: bool,
+    pub auto: u32,
+    pub speed: bool,
+    #[serde(rename = "xfThemes")]
+    pub xf_themes: bool,
+    #[serde(rename = "xfA")]
+    pub xf_a: String,
+    #[serde(rename = "xfB")]
+    pub xf_b: String,
+    /// Ajustes guardados dos outros temas.
+    pub store: BTreeMap<String, ThemeParams>,
+    /// Mapeamento aprendido da FLX4 etc. (preservado como veio; usado na fase 4).
+    pub flx: serde_json::Value,
+    pub audio: AudioConfig,
+    pub output: OutputConfig,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            theme: "xerox".into(),
+            cur: ThemeParams::default(),
+            s_b: 1.0,
+            s_m: 1.0,
+            s_h: 1.0,
+            q: 1.0,
+            tr_mode: "auto".into(),
+            tr_dur: 2,
+            tr_auto: 0,
+            tr_kick: true,
+            mirror: true,
+            auto: 8,
+            speed: true,
+            xf_themes: true,
+            xf_a: "xerox".into(),
+            xf_b: "simas".into(),
+            store: BTreeMap::new(),
+            flx: serde_json::json!({ "learned": {} }),
+            audio: AudioConfig { kind: "demo".into(), device: String::new() },
+            output: OutputConfig::default(),
+        }
+    }
+}
+
+impl Params {
+    pub fn theme_id(&self) -> ThemeId {
+        ThemeId::from_key(&self.theme).unwrap_or(ThemeId::Xerox)
+    }
+
+    /// `applyTheme` do web: guarda os ajustes do tema atual e carrega os do novo.
+    pub fn apply_theme(&mut self, t: ThemeId) {
+        let old = self.theme.clone();
+        self.store.insert(old, self.cur.clone());
+        self.theme = t.key().into();
+        self.cur = self.store.get(t.key()).cloned().unwrap_or_else(t.def().d);
+    }
+
+    /// Ajustes de um tema qualquer (`paramsOf`).
+    pub fn params_of(&self, t: ThemeId) -> ThemeParams {
+        if t.key() == self.theme {
+            self.cur.clone()
+        } else {
+            self.store.get(t.key()).cloned().unwrap_or_else(t.def().d)
+        }
+    }
+
+    /// "Restaurar padrão do tema".
+    pub fn reset_theme(&mut self) {
+        let t = self.theme_id();
+        self.cur = (t.def().d)();
+        self.store.remove(t.key());
+    }
+
+    fn sanitize(&mut self) {
+        if !ORDER.iter().any(|t| t.key() == self.theme) {
+            self.theme = "xerox".into();
+        }
+        for v in [&mut self.s_b, &mut self.s_m, &mut self.s_h] {
+            *v = v.clamp(0.2, 3.0);
+        }
+        if !(0.25..=2.0).contains(&self.q) {
+            self.q = 1.0;
+        }
+    }
+
+    pub fn config_path() -> PathBuf {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        base.join("Pulso").join("config.json")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::config_path())
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        let mut p = match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str::<Params>(&s).unwrap_or_else(|e| {
+                log::warn!("config inválida ({e}); usando padrão");
+                Params::default()
+            }),
+            Err(_) => Params::default(),
+        };
+        p.sanitize();
+        p
+    }
+
+    pub fn save(&self) {
+        let path = Self::config_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match serde_json::to_string_pretty(self) {
+            Ok(s) => {
+                // grava num temporário e renomeia, para não corromper se cair no meio
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, s).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+            Err(e) => log::warn!("não salvei a config: {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_estado_do_web() {
+        // trecho no formato do localStorage 'pulso-v2'
+        let web = r##"{"theme":"simas","flx":{"learned":{"masterCue":"150:99"}},"cB":"#b30000","cM":"#ff5200","cH":"#ffd500",
+            "zoom":1,"warp":0.8,"rgb":0.7,"glitch":0.4,"solar":0.4,"mix":0.95,"trail":0.4,"spin":0.05,"flash":0.12,"kal":0,
+            "grain":0.1,"contrast":0.2,"sB":1.3,"sM":1,"sH":1,"trMode":"auto","trDur":4,"trAuto":0,"trKick":true,"mirror":true,
+            "auto":8,"speed":true,"q":1,"xfThemes":true,"xfA":"xerox","xfB":"simas","store":{}}"##;
+        let p: Params = serde_json::from_str(web).unwrap();
+        assert_eq!(p.theme_id(), ThemeId::Simas);
+        assert_eq!(p.cur.c_b, "#b30000");
+        assert_eq!(p.s_b, 1.3);
+        assert_eq!(p.tr_dur, 4);
+        assert_eq!(p.flx["learned"]["masterCue"], "150:99");
+    }
+
+    #[test]
+    fn troca_de_tema_guarda_ajustes() {
+        let mut p = Params::default();
+        p.cur.zoom = 0.33;
+        p.apply_theme(ThemeId::Psy);
+        assert_eq!(p.cur.c_b, "#ff2bd6");
+        p.apply_theme(ThemeId::Xerox);
+        assert_eq!(p.cur.zoom, 0.33);
+    }
+}

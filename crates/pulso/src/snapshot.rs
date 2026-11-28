@@ -1,0 +1,144 @@
+//! `pulso --snapshot`: renderiza um quadro com tempo, sinais e imagem fixos e
+//! salva em PNG, para comparar lado a lado com a versão web
+//! (`tools/ref-web.html` com os mesmos valores).
+//!
+//! Exemplo:
+//! pulso --snapshot --theme xerox --image refs/ref-01.jpg --size 1280x720
+//!       --t 12.5 --b 0.8 --m 0.4 --h 0.6 --beat 1 --sn 0 --out snapshots/xerox.png
+
+use anyhow::{anyhow, Context, Result};
+use pulso_core::{Params, Signals, ThemeId};
+use pulso_render::{headless_device, Frame, Renderer};
+
+pub struct Snap {
+    pub theme: ThemeId,
+    pub image: Option<String>,
+    pub w: u32,
+    pub h: u32,
+    pub t: f32,
+    pub sig: Signals,
+    pub hue: f32,
+    pub rot: f32,
+    pub frames: u32,
+    pub out: String,
+}
+
+pub fn parse(args: &[String]) -> Result<Snap> {
+    let mut s = Snap {
+        theme: ThemeId::Xerox,
+        image: None,
+        w: 1280,
+        h: 720,
+        t: 12.5,
+        sig: Signals::default(),
+        hue: 0.0,
+        rot: 0.0,
+        frames: 30,
+        out: "snapshots/snapshot.png".into(),
+    };
+    let mut it = args.iter();
+    while let Some(k) = it.next() {
+        let mut v = || it.next().cloned().ok_or_else(|| anyhow!("faltou o valor de {k}"));
+        let f = |x: String| x.parse::<f32>().with_context(|| format!("número inválido: {x}"));
+        match k.as_str() {
+            "--theme" => {
+                let x = v()?;
+                s.theme = ThemeId::from_key(&x).ok_or_else(|| anyhow!("tema desconhecido: {x}"))?;
+            }
+            "--image" => s.image = Some(v()?),
+            "--size" => {
+                let x = v()?;
+                let (a, b) = x.split_once('x').ok_or_else(|| anyhow!("use --size LxA"))?;
+                s.w = a.parse()?;
+                s.h = b.parse()?;
+            }
+            "--t" => s.t = f(v()?)?,
+            "--b" => s.sig.bass = f(v()?)?,
+            "--m" => s.sig.mid = f(v()?)?,
+            "--h" => s.sig.high = f(v()?)?,
+            "--beat" => s.sig.beat = f(v()?)?,
+            "--sn" => s.sig.sn = f(v()?)?,
+            "--sc" => s.sig.sn_count = v()?.parse()?,
+            "--bc" => s.sig.beat_count = v()?.parse()?,
+            "--hue" => s.hue = f(v()?)?,
+            "--rot" => s.rot = f(v()?)?,
+            "--frames" => s.frames = v()?.parse()?,
+            "--out" => s.out = v()?,
+            _ => return Err(anyhow!("opção desconhecida: {k}")),
+        }
+    }
+    Ok(s)
+}
+
+/// `pulso --compare a.png b.png [diff.png]`: diferença média por canal (0–255),
+/// % de pixels que mudam mais de 32 e diferença das imagens reduzidas (forma geral,
+/// sem o grão aleatório). Grava a imagem da diferença se pedida.
+pub fn compare(args: &[String]) -> Result<()> {
+    let (a, b) = match args {
+        [a, b, ..] => (a, b),
+        _ => return Err(anyhow!("uso: pulso --compare a.png b.png [diff.png]")),
+    };
+    let ia = image::open(a).with_context(|| a.clone())?.to_rgb8();
+    let ib = image::open(b).with_context(|| b.clone())?.to_rgb8();
+    if ia.dimensions() != ib.dimensions() {
+        return Err(anyhow!("tamanhos diferentes: {:?} x {:?}", ia.dimensions(), ib.dimensions()));
+    }
+    let (w, h) = ia.dimensions();
+    let mut sum = 0u64;
+    let mut big = 0u64;
+    let mut diff = image::RgbImage::new(w, h);
+    for (x, y, pa) in ia.enumerate_pixels() {
+        let pb = ib.get_pixel(x, y);
+        let d = [0, 1, 2].map(|i| (pa[i] as i32 - pb[i] as i32).unsigned_abs() as u8);
+        sum += d.iter().map(|&v| v as u64).sum::<u64>();
+        if d.iter().any(|&v| v > 32) {
+            big += 1;
+        }
+        diff.put_pixel(x, y, image::Rgb(d));
+    }
+    let n = (w * h) as f64;
+    // forma geral: reduz para 1/16 e compara (o grão estocástico some na média)
+    let sa = image::imageops::resize(&ia, w / 16, h / 16, image::imageops::FilterType::Triangle);
+    let sb = image::imageops::resize(&ib, w / 16, h / 16, image::imageops::FilterType::Triangle);
+    let coarse: f64 = sa.pixels().zip(sb.pixels()).map(|(p, q)| (0..3).map(|i| (p[i] as f64 - q[i] as f64).abs()).sum::<f64>()).sum::<f64>()
+        / (sa.width() * sa.height() * 3) as f64;
+    println!("diferença média por canal: {:.2} / 255", sum as f64 / (n * 3.0));
+    println!("pixels com diferença > 32: {:.2}%", big as f64 / n * 100.0);
+    println!("diferença da forma geral (1/16): {coarse:.2} / 255");
+    if let Some(out) = args.get(2) {
+        diff.save(out)?;
+        println!("diferença salva em {out}");
+    }
+    Ok(())
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let s = parse(args)?;
+    let (device, queue, info) = headless_device()?;
+    println!("GPU: {} ({:?})", info.name, info.backend);
+    let mut r = Renderer::new(device, queue, s.w, s.h)?;
+    if !r.has_theme(s.theme) {
+        return Err(anyhow!("o tema {} ainda não foi portado", s.theme.key()));
+    }
+    if let Some(path) = &s.image {
+        let img = image::open(path).with_context(|| format!("abrir {path}"))?.to_rgba8();
+        r.set_media_rgba(img.width(), img.height(), img.as_raw());
+    }
+    let p = Params::default().params_of(s.theme);
+    let vis = crate::vis::Vis { t: s.t, hue: s.hue, rot: s.rot, ..Default::default() };
+    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false), ou: vis.out_uniforms(&s.sig, &p) };
+    // vários quadros congelados: o rastro (feedback) converge como no web congelado
+    for _ in 0..s.frames.max(1) {
+        let mut enc = r.device().create_command_encoder(&Default::default());
+        r.render(&mut enc, &frame);
+        r.queue().submit([enc.finish()]);
+    }
+    let rgba = r.read_final()?;
+    let img = image::RgbaImage::from_raw(s.w, s.h, rgba).ok_or_else(|| anyhow!("tamanho do quadro"))?;
+    if let Some(dir) = std::path::Path::new(&s.out).parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    img.save(&s.out).with_context(|| format!("salvar {}", s.out))?;
+    println!("salvo: {}", s.out);
+    Ok(())
+}
