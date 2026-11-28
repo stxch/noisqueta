@@ -95,5 +95,21 @@ impl Default for OutUniforms {
     }
 }
 
+/// Struct `TR` do transition.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct TrUniforms {
+    pub res: [f32; 2],
+    pub p: f32,
+    pub mode: f32,
+    pub t: f32,
+    pub bt: f32,
+    pub pad: [f32; 2],
+    pub c1: [f32; 4],
+    pub c2: [f32; 4],
+    pub c3: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<TrUniforms>() == 80);
 const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 144);
 const _: () = assert!(std::mem::size_of::<OutUniforms>() == 128);

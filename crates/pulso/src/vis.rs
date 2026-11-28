@@ -15,7 +15,8 @@ pub struct Vis {
 }
 
 impl Vis {
-    pub fn update(&mut self, dt: f32, s: &Signals, p: &ThemeParams) {
+    /// Avança um quadro; devolve quantos kicks novos chegaram desde o último.
+    pub fn update(&mut self, dt: f32, s: &Signals, p: &ThemeParams) -> u32 {
         if !self.started {
             self.started = true;
             self.last_beat_count = s.beat_count;
@@ -31,6 +32,7 @@ impl Vis {
         self.hue = self.hue.rem_euclid(1.0);
         self.rot = self.rot.rem_euclid(6283.18);
         self.t = self.t.rem_euclid(3600.0 * 24.0);
+        new_beats
     }
 
     pub fn theme_uniforms(&self, s: &Signals, p: &ThemeParams, mirror_cam: bool) -> ThemeUniforms {

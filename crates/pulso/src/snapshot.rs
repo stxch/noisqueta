@@ -8,7 +8,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use pulso_core::{Params, Signals, ThemeId};
-use pulso_render::{headless_device, Frame, Renderer};
+use pulso_render::{headless_device, Frame, Renderer, TrFrame};
 
 pub struct Snap {
     pub theme: ThemeId,
@@ -21,6 +21,10 @@ pub struct Snap {
     pub rot: f32,
     pub frames: u32,
     pub out: String,
+    /// Transição: tema antigo, modo 0–8 e progresso linear 0..1.
+    pub from: Option<ThemeId>,
+    pub mode: u8,
+    pub p: f32,
 }
 
 pub fn parse(args: &[String]) -> Result<Snap> {
@@ -35,6 +39,9 @@ pub fn parse(args: &[String]) -> Result<Snap> {
         rot: 0.0,
         frames: 30,
         out: "snapshots/snapshot.png".into(),
+        from: None,
+        mode: 0,
+        p: 0.5,
     };
     let mut it = args.iter();
     while let Some(k) = it.next() {
@@ -64,6 +71,12 @@ pub fn parse(args: &[String]) -> Result<Snap> {
             "--rot" => s.rot = f(v()?)?,
             "--frames" => s.frames = v()?.parse()?,
             "--out" => s.out = v()?,
+            "--from" => {
+                let x = v()?;
+                s.from = Some(ThemeId::from_key(&x).ok_or_else(|| anyhow!("tema desconhecido: {x}"))?);
+            }
+            "--mode" => s.mode = v()?.parse()?,
+            "--p" => s.p = f(v()?)?,
             _ => return Err(anyhow!("opção desconhecida: {k}")),
         }
     }
@@ -126,7 +139,22 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let p = Params::default().params_of(s.theme);
     let vis = crate::vis::Vis { t: s.t, hue: s.hue, rot: s.rot, ..Default::default() };
-    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false), ou: vis.out_uniforms(&s.sig, &p) };
+    let tr = s.from.map(|from| {
+        let x = s.p.clamp(0.0, 1.0);
+        TrFrame {
+            from,
+            from_tu: vis.theme_uniforms(&s.sig, &Params::default().params_of(from), false),
+            mode: s.mode.min(8),
+            p: x * x * (3.0 - 2.0 * x),
+            t: s.t % 3600.0,
+            beat: s.sig.beat,
+            c: [&p.c_b, &p.c_m, &p.c_h].map(|h| {
+                let v = pulso_core::hex_rgb(h);
+                [v[0], v[1], v[2], 1.0]
+            }),
+        }
+    });
+    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false), ou: vis.out_uniforms(&s.sig, &p), tr };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
     let t0 = std::time::Instant::now();
     for _ in 0..s.frames.max(1) {

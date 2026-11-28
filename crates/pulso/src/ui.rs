@@ -4,6 +4,7 @@
 use egui::{Color32, RichText};
 use pulso_audio::{AudioStatus, DeviceInfo, DeviceKind, Source};
 use pulso_core::themes::FX;
+use pulso_core::transition::TRN;
 use pulso_core::{hex_rgb, rgb_hex, Params, Signals, ThemeId, ORDER};
 
 #[derive(Clone, Debug)]
@@ -25,6 +26,7 @@ pub enum Action {
     SetSource(Source),
     RefreshDevices,
     SetTheme(ThemeId),
+    TrAutoChanged,
     ResetTheme,
     OpenImage,
     ClearMedia,
@@ -45,6 +47,9 @@ pub struct UiCtx<'a> {
     pub stats: Stats,
     pub media_name: Option<&'a str>,
     pub show_panel: bool,
+    pub tr_info: String,
+    /// Tema esperando o kick (botão tracejado no web).
+    pub pending: Option<ThemeId>,
     pub msg: &'a str,
     pub gpu: &'a str,
     pub actions: Vec<Action>,
@@ -147,7 +152,8 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     egui::Grid::new("temas").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
         for (i, t) in ORDER.iter().enumerate() {
             let d = t.def();
-            let txt = format!("{} · {}\n", i + 1, d.name);
+            let wait = if u.pending == Some(*t) { "  ⏳" } else { "" };
+            let txt = format!("{} · {}{wait}\n", i + 1, d.name);
             let mut job = RichText::new(txt).strong();
             if *t == cur {
                 job = job.color(Color32::BLACK);
@@ -166,6 +172,53 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     if ui.button("Restaurar padrão do tema").clicked() {
         u.actions.push(Action::ResetTheme);
     }
+
+    // ---------- transições ----------
+    ui.separator();
+    ui.label(RichText::new("Transições").strong());
+    let mode_txt = match u.p.tr_mode.parse::<usize>() {
+        Ok(i) if i < TRN.len() => TRN[i].0.to_string(),
+        _ => "Automática (combina com os temas)".to_string(),
+    };
+    egui::ComboBox::from_id_salt("trMode").width(350.0).selected_text(mode_txt).show_ui(ui, |ui| {
+        if ui.selectable_label(u.p.tr_mode == "auto", "Automática (combina com os temas)").clicked() {
+            u.p.tr_mode = "auto".into();
+            u.changed = true;
+        }
+        for (i, (n, d)) in TRN.iter().enumerate() {
+            let k = i.to_string();
+            if ui.selectable_label(u.p.tr_mode == k, *n).on_hover_text(*d).clicked() {
+                u.p.tr_mode = k;
+                u.changed = true;
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let durs = [(1, "1 batida"), (2, "2 batidas"), (4, "4 batidas"), (8, "8 batidas"), (0, "Corte seco")];
+        let cur_d = durs.iter().find(|d| d.0 == u.p.tr_dur).map(|d| d.1).unwrap_or("2 batidas");
+        egui::ComboBox::from_id_salt("trDur").width(160.0).selected_text(cur_d).show_ui(ui, |ui| {
+            for (v, n) in durs {
+                if ui.selectable_label(u.p.tr_dur == v, n).clicked() {
+                    u.p.tr_dur = v;
+                    u.changed = true;
+                }
+            }
+        });
+        let autos = [(0, "Tema fixo"), (16, "Novo tema a cada 16"), (32, "Novo tema a cada 32"), (64, "Novo tema a cada 64")];
+        let cur_a = autos.iter().find(|d| d.0 == u.p.tr_auto).map(|d| d.1).unwrap_or("Tema fixo");
+        egui::ComboBox::from_id_salt("trAuto").width(180.0).selected_text(cur_a).show_ui(ui, |ui| {
+            for (v, n) in autos {
+                if ui.selectable_label(u.p.tr_auto == v, n).clicked() {
+                    u.p.tr_auto = v;
+                    u.actions.push(Action::TrAutoChanged);
+                }
+            }
+        });
+    });
+    if ui.checkbox(&mut u.p.tr_kick, "Começar a transição no próximo kick").changed() {
+        u.changed = true;
+    }
+    ui.label(RichText::new(&u.tr_info).small().color(DIM));
 
     // ---------- áudio ----------
     ui.separator();
@@ -319,7 +372,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     }).small().color(DIM));
 
     ui.separator();
-    ui.label(RichText::new("Atalhos: H painel · F tela cheia · 1–4 temas · K caleidoscópio").small().color(DIM));
+    ui.label(RichText::new("Atalhos: H painel · F tela cheia · 1–4 temas (Shift = corte seco) · K caleidoscópio").small().color(DIM));
     ui.label(RichText::new("Flash e strobo podem incomodar pessoas fotossensíveis; o flash tem limite e o strobo fica em no máximo 8 Hz.").small().color(DIM));
     ui.add_space(12.0);
 }

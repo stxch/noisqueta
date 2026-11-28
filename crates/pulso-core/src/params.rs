@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Ajustes que ficam salvos por tema (`TKEYS`).
+/// Ajustes que ficam salvos por tema (`TKEYS`). Chave faltando no JSON usa o
+/// padrão, em vez de descartar a config inteira.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThemeParams {
     #[serde(rename = "cB")]
     pub c_b: String,
@@ -200,7 +202,10 @@ impl Params {
     pub fn load_from(path: &std::path::Path) -> Self {
         let mut p = match std::fs::read_to_string(path) {
             Ok(s) => serde_json::from_str::<Params>(&s).unwrap_or_else(|e| {
-                log::warn!("config inválida ({e}); usando padrão");
+                // guarda o arquivo ruim antes que o próximo save o sobrescreva
+                let bak = path.with_extension("json.invalida");
+                let _ = std::fs::copy(path, &bak);
+                log::warn!("config inválida ({e}); cópia em {}; usando padrão", bak.display());
                 Params::default()
             }),
             Err(_) => Params::default(),
@@ -244,6 +249,15 @@ mod tests {
         assert_eq!(p.s_b, 1.3);
         assert_eq!(p.tr_dur, 4);
         assert_eq!(p.flx["learned"]["masterCue"], "150:99");
+    }
+
+    #[test]
+    fn config_parcial_nao_e_descartada() {
+        let p: Params = serde_json::from_str(r#"{"theme":"psy","trAuto":16,"zoom":0.5}"#).unwrap();
+        assert_eq!(p.tr_auto, 16);
+        assert_eq!(p.theme_id(), ThemeId::Psy);
+        assert_eq!(p.cur.zoom, 0.5);
+        assert_eq!(p.cur.c_m, "#ff0000");
     }
 
     #[test]

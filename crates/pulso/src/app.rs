@@ -9,8 +9,9 @@ use crate::ui::{self, Action, MonInfo, Stats, UiCtx};
 use crate::vis::Vis;
 use anyhow::{Context, Result};
 use pulso_audio::{AudioEngine, AudioStatus, DeviceInfo, DeviceKind, Source};
-use pulso_core::{Params, Signals, ThemeId, ORDER};
-use pulso_render::{Frame, Renderer};
+use pulso_core::transition::Transitions;
+use pulso_core::{hex_rgb, Params, Signals, ThemeId, ORDER};
+use pulso_render::{Frame, Renderer, TrFrame};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -157,6 +158,7 @@ pub struct App {
     devices: Vec<DeviceInfo>,
     status: AudioStatus,
     vis: Vis,
+    tr: Transitions,
     sig: Signals,
     last: Instant,
     last_ctrl: Instant,
@@ -200,6 +202,7 @@ impl App {
             devices: pulso_audio::list_devices(),
             status: AudioStatus::default(),
             vis: Vis::default(),
+            tr: Transitions::default(),
             sig: Signals::default(),
             last: now,
             last_ctrl: now,
@@ -368,12 +371,10 @@ impl App {
         }
     }
 
-    fn set_theme(&mut self, t: ThemeId) {
-        // fase 3: transições (FS_TR); por enquanto a troca é corte seco
-        if t != self.p.theme_id() {
-            self.p.apply_theme(t);
-            self.dirty = true;
-        }
+    /// `setTheme` do web: transição (ou espera o kick); `instant` = corte seco.
+    fn set_theme(&mut self, t: ThemeId, instant: bool) {
+        self.tr.request(&mut self.p, t, instant, self.sig.bpm);
+        self.dirty = true;
     }
 
     fn open_image_dialog(&self) {
@@ -403,7 +404,11 @@ impl App {
                 self.dirty = true;
             }
             Action::RefreshDevices => self.devices = pulso_audio::list_devices(),
-            Action::SetTheme(t) => self.set_theme(t),
+            Action::SetTheme(t) => self.set_theme(t, self.mods.shift_key()),
+            Action::TrAutoChanged => {
+                self.tr.since_theme = 0;
+                self.dirty = true;
+            }
             Action::ResetTheme => {
                 self.p.reset_theme();
                 self.dirty = true;
@@ -445,7 +450,7 @@ impl App {
             _ => None,
         };
         if let Some(i) = digit {
-            self.set_theme(ORDER[i]);
+            self.set_theme(ORDER[i], self.mods.shift_key());
             return;
         }
         match code {
@@ -480,10 +485,39 @@ impl App {
         }
 
         self.sig = self.audio.signals();
-        let tp = self.p.cur.clone();
-        self.vis.update(dt, &self.sig, &tp);
+        let beats = self.vis.update(dt, &self.sig, &self.p.cur);
+        let theme_before = self.p.theme_id();
+        for _ in 0..beats {
+            self.tr.on_beat(&mut self.p, self.sig.bpm, false);
+        }
+        self.tr.tick(dt);
+        if self.p.theme_id() != theme_before {
+            self.dirty = true;
+            if self.tr.active {
+                log::info!(
+                    "transição {} → {}: {} ({:.2} s)",
+                    theme_before.key(),
+                    self.p.theme,
+                    pulso_core::transition::TRN[self.tr.mode as usize].0,
+                    self.tr.dur
+                );
+            }
+        }
         let theme = self.p.theme_id();
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, &tp, false), ou: self.vis.out_uniforms(&self.sig, &tp) };
+        let tp = &self.p.cur; // sem clone: ThemeParams tem Strings e alocaria por quadro
+        let tr = self.tr.active.then(|| TrFrame {
+            from: self.tr.from,
+            from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, false),
+            mode: self.tr.mode,
+            p: self.tr.eased(),
+            t: self.vis.t % 3600.0,
+            beat: self.sig.beat,
+            c: [&tp.c_b, &tp.c_m, &tp.c_h].map(|h| {
+                let v = hex_rgb(h);
+                [v[0], v[1], v[2], 1.0]
+            }),
+        });
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false), ou: self.vis.out_uniforms(&self.sig, tp), tr };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
@@ -570,6 +604,8 @@ impl App {
             stats: self.stats,
             media_name: self.media_name.as_deref(),
             show_panel: self.show_panel,
+            tr_info: self.tr.info(),
+            pending: self.tr.pending,
             msg: &self.msg,
             gpu: &g.gpu_name,
             actions: Vec::new(),

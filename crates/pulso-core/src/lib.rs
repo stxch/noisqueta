@@ -4,6 +4,7 @@
 pub mod params;
 pub mod signals;
 pub mod themes;
+pub mod transition;
 
 pub use params::{Params, ThemeParams};
 pub use signals::Signals;

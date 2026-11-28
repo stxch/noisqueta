@@ -1,0 +1,20 @@
+[
+  {"id":"tr0-xerox-simas-30","theme":"simas","from":"xerox","mode":0,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr0-xerox-simas-70","theme":"simas","from":"xerox","mode":0,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr1-simas-analog-30","theme":"analog","from":"simas","mode":1,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr1-simas-analog-70","theme":"analog","from":"simas","mode":1,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr2-analog-psy-30","theme":"psy","from":"analog","mode":2,"p":0.3,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr2-analog-psy-70","theme":"psy","from":"analog","mode":2,"p":0.7,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr3-psy-xerox-30","theme":"xerox","from":"psy","mode":3,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr3-psy-xerox-70","theme":"xerox","from":"psy","mode":3,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr4-xerox-analog-30","theme":"analog","from":"xerox","mode":4,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr4-xerox-analog-70","theme":"analog","from":"xerox","mode":4,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr5-simas-psy-30","theme":"psy","from":"simas","mode":5,"p":0.3,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr5-simas-psy-70","theme":"psy","from":"simas","mode":5,"p":0.7,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr6-analog-xerox-30","theme":"xerox","from":"analog","mode":6,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr6-analog-xerox-70","theme":"xerox","from":"analog","mode":6,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr7-psy-simas-30","theme":"simas","from":"psy","mode":7,"p":0.3,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr7-psy-simas-70","theme":"simas","from":"psy","mode":7,"p":0.7,"image":"refs/ref-01-e72df635-image.jpg","t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr8-xerox-psy-30","theme":"psy","from":"xerox","mode":8,"p":0.3,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5},
+  {"id":"tr8-xerox-psy-70","theme":"psy","from":"xerox","mode":8,"p":0.7,"image":null,"t":20,"b":0.6,"m":0.5,"h":0.5,"beat":0.5,"sn":0,"sc":0,"bc":4,"hue":0.2,"rot":0.5}
+]

@@ -34,6 +34,10 @@ window.__pulsoSnap = async (z) => {
   else { M.items = []; M.cur = -1; M.has = 0; }
   if (z.size) window.__size = z.size;
   resize(true); cur = 0;
+  // transição congelada: tema antigo z.from, modo z.mode, progresso linear z.p
+  TR.pending = null; XF.active = false;
+  if (z.from) { TR.active = true; TR.from = z.from; TR.prm = Object.assign({}, T[z.from].d); TR.mode = z.mode; TR.p = z.p; TR.dur = 1e9; }
+  else TR.active = false;
   SNAP = z;
   const apply = () => Object.assign(S, {bass:z.b||0, mid:z.m||0, high:z.h||0, beat:z.beat||0, sn:z.sn||0,
     snCount:z.sc||0, beatCount:z.bc||0, hue:z.hue||0, rot:z.rot||0});
@@ -49,6 +53,11 @@ window.__pulsoCases = async () => {
   for (const theme of ORDER) for (const c of cases) {
     await __pulsoSnap(Object.assign({}, c, {theme, image: c.image ? '/' + c.image : null, size:[1280,720], frames:30, save: theme + '-' + c.id + '-web.png'}));
     done.push(theme + '-' + c.id);
+  }
+  const trc = await (await fetch('/tools/tr-cases.json')).json();
+  for (const c of trc) {
+    await __pulsoSnap(Object.assign({}, c, {image: c.image ? '/' + c.image : null, size:[1280,720], frames:30, save: c.id + '-web.png'}));
+    done.push(c.id);
   }
   return done;
 };

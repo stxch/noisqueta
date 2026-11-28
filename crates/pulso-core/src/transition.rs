@@ -1,0 +1,240 @@
+//! Transições entre temas (objeto `TR`, `TRN`, `PAIRS`, `setTheme`,
+//! `startTransition` e a parte de `onBeat` do index.html).
+
+use crate::params::{Params, ThemeParams};
+use crate::themes::{ThemeId, ORDER};
+
+/// Os 9 modos do FS_TR: nome e descrição.
+pub const TRN: [(&str, &str); 9] = [
+    ("Queima de flash", "Os brancos estouram até a tela ficar branca e o novo tema surge do clarão."),
+    ("Dissolução em grão", "Pixel a pixel, como um xerox sendo trocado; acelera a cada kick."),
+    ("Derretimento de calor", "As partes claras derretem primeiro, com borda em brasa nas cores do tema novo."),
+    ("Rasgo de fita", "Faixas horizontais trocam aos poucos, com RGB vazando e chiado de VHS."),
+    ("Lente olho de peixe", "O tema antigo é sugado pelo centro e o novo abre numa íris com lente."),
+    ("Onda de choque", "Um anel sai do centro empurrando a imagem; o kick aumenta a onda."),
+    ("TV desligando", "O antigo colapsa numa linha e num ponto, como TV de tubo, e o novo liga."),
+    ("Derretimento líquido", "Os dois temas escorrem um dentro do outro com as cores girando."),
+    ("Mosaico", "A imagem quebra em blocos cada vez maiores e remonta no tema novo."),
+];
+
+/// Pares que conversam (`PAIRS`): grão/flash ligam Xerox e Analógico,
+/// calor/lente ligam o like simas, líquido/onda ligam o Psicodélico.
+pub fn pairs(a: ThemeId, b: ThemeId) -> &'static [u8] {
+    use ThemeId::*;
+    match (a, b) {
+        (Xerox, Simas) => &[2, 0],
+        (Simas, Xerox) => &[0, 1],
+        (Xerox, Analog) => &[1, 6],
+        (Analog, Xerox) => &[1, 8],
+        (Simas, Analog) => &[4, 6],
+        (Analog, Simas) => &[4, 0],
+        (Xerox, Psy) => &[7, 5],
+        (Psy, Xerox) => &[1, 5],
+        (Simas, Psy) => &[2, 7],
+        (Psy, Simas) => &[2, 4],
+        (Analog, Psy) => &[5, 7],
+        (Psy, Analog) => &[3, 8],
+        _ => &[0, 1, 3, 5],
+    }
+}
+
+/// Próximo tema na ordem das teclas.
+pub fn next_theme(t: ThemeId, step: i32) -> ThemeId {
+    let i = ORDER.iter().position(|x| *x == t).unwrap_or(0) as i32;
+    ORDER[(i + step).rem_euclid(ORDER.len() as i32) as usize]
+}
+
+#[derive(Clone, Debug)]
+pub struct Transitions {
+    pub active: bool,
+    pub from: ThemeId,
+    /// Ajustes do tema antigo no momento da troca (`TR.prm`).
+    pub from_params: ThemeParams,
+    /// Progresso 0..1 (linear).
+    pub p: f32,
+    /// Duração em segundos.
+    pub dur: f32,
+    pub mode: u8,
+    /// Tema esperando o próximo kick.
+    pub pending: Option<ThemeId>,
+    /// Batidas desde a última troca automática.
+    pub since_theme: u32,
+    rng: u64,
+}
+
+impl Default for Transitions {
+    fn default() -> Self {
+        Self {
+            active: false,
+            from: ThemeId::Xerox,
+            from_params: ThemeParams::default(),
+            p: 0.0,
+            dur: 1.0,
+            mode: 0,
+            pending: None,
+            since_theme: 0,
+            rng: 0x2545F4914F6CDD1D,
+        }
+    }
+}
+
+impl Transitions {
+    fn rand(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// `pickMode`: modo fixo escolhido no painel, ou um dos pares que combinam.
+    pub fn pick_mode(&mut self, p: &Params, a: ThemeId, b: ThemeId) -> u8 {
+        if let Ok(m) = p.tr_mode.parse::<u8>() {
+            return m.min(8);
+        }
+        let l = pairs(a, b);
+        let i = ((self.rand() * l.len() as f32) as usize).min(l.len() - 1);
+        l[i]
+    }
+
+    /// `startTransition`.
+    pub fn start(&mut self, p: &mut Params, k: ThemeId, instant: bool, bpm: f32) {
+        let from = p.theme_id();
+        if k == from {
+            return;
+        }
+        let beats = p.tr_dur;
+        if instant || beats == 0 {
+            self.active = false;
+            p.apply_theme(k);
+            return;
+        }
+        self.from_params = p.cur.clone();
+        self.mode = self.pick_mode(p, from, k);
+        self.from = from;
+        self.p = 0.0;
+        let bpm = if bpm > 0.0 { bpm } else { 126.0 };
+        self.dur = (beats as f32 * 60.0 / bpm).clamp(0.25, 8.0);
+        self.active = true;
+        p.apply_theme(k);
+    }
+
+    /// `setTheme`: com "começar no kick" ligado, espera o próximo kick.
+    pub fn request(&mut self, p: &mut Params, k: ThemeId, instant: bool, bpm: f32) {
+        self.active = false;
+        if !instant && p.tr_kick && p.tr_dur > 0 {
+            self.pending = Some(k);
+            return;
+        }
+        self.pending = None;
+        self.start(p, k, instant, bpm);
+    }
+
+    /// Parte de transições do `onBeat`. `xf_active`: crossfader misturando temas (fase 4).
+    pub fn on_beat(&mut self, p: &mut Params, bpm: f32, xf_active: bool) {
+        if let Some(k) = self.pending.take() {
+            self.start(p, k, false, bpm);
+        }
+        self.since_theme += 1;
+        if p.tr_auto > 0 && self.since_theme >= p.tr_auto && !self.active && !xf_active {
+            self.since_theme = 0;
+            let next = next_theme(p.theme_id(), 1);
+            self.start(p, next, false, bpm);
+        }
+    }
+
+    /// Avança no tempo real (não no tempo dos visuais), como no web.
+    pub fn tick(&mut self, dt: f32) {
+        if self.active {
+            self.p += dt / self.dur;
+            if self.p >= 1.0 {
+                self.active = false;
+            }
+        }
+    }
+
+    /// Progresso suavizado (smoothstep), o `uP` do shader.
+    pub fn eased(&self) -> f32 {
+        let x = self.p.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
+
+    /// Texto do `trInfo`.
+    pub fn info(&self) -> String {
+        if let Some(k) = self.pending {
+            format!("Transição para {} no próximo kick…", k.def().name)
+        } else if self.active {
+            let (n, d) = TRN[self.mode as usize];
+            format!("{n}: {d}")
+        } else {
+            "Troque de tema pelos botões ou pelas teclas 1–4. Shift + número corta seco.".into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transicao_completa_em_batidas() {
+        let mut p = Params::default();
+        p.tr_kick = false;
+        p.tr_dur = 4;
+        let mut tr = Transitions::default();
+        tr.request(&mut p, ThemeId::Simas, false, 120.0);
+        assert!(tr.active);
+        assert_eq!(p.theme_id(), ThemeId::Simas);
+        assert_eq!(tr.from, ThemeId::Xerox);
+        assert!([2u8, 0].contains(&tr.mode), "modo vindo de PAIRS");
+        assert!((tr.dur - 2.0).abs() < 1e-6, "4 batidas a 120 BPM = 2 s");
+        for _ in 0..119 {
+            tr.tick(1.0 / 60.0);
+        }
+        assert!(tr.active);
+        tr.tick(2.0 / 60.0);
+        assert!(!tr.active);
+    }
+
+    #[test]
+    fn espera_o_kick() {
+        let mut p = Params::default();
+        p.tr_kick = true;
+        let mut tr = Transitions::default();
+        tr.request(&mut p, ThemeId::Psy, false, 0.0);
+        assert!(!tr.active);
+        assert_eq!(p.theme_id(), ThemeId::Xerox);
+        tr.on_beat(&mut p, 0.0, false);
+        assert!(tr.active);
+        assert_eq!(p.theme_id(), ThemeId::Psy);
+        assert!((tr.dur - 2.0 * 60.0 / 126.0).abs() < 1e-5, "sem BPM usa 126");
+    }
+
+    #[test]
+    fn corte_seco() {
+        let mut p = Params::default();
+        let mut tr = Transitions::default();
+        tr.request(&mut p, ThemeId::Analog, true, 128.0);
+        assert!(!tr.active && tr.pending.is_none());
+        assert_eq!(p.theme_id(), ThemeId::Analog);
+        p.tr_dur = 0;
+        p.tr_kick = false;
+        tr.request(&mut p, ThemeId::Simas, false, 128.0);
+        assert!(!tr.active);
+        assert_eq!(p.theme_id(), ThemeId::Simas);
+    }
+
+    #[test]
+    fn modo_fixo_e_troca_automatica() {
+        let mut p = Params::default();
+        p.tr_mode = "6".into();
+        p.tr_auto = 16;
+        let mut tr = Transitions::default();
+        for _ in 0..15 {
+            tr.on_beat(&mut p, 128.0, false);
+        }
+        assert_eq!(p.theme_id(), ThemeId::Xerox);
+        tr.on_beat(&mut p, 128.0, false);
+        assert_eq!(p.theme_id(), ThemeId::Simas);
+        assert_eq!(tr.mode, 6);
+    }
+}
