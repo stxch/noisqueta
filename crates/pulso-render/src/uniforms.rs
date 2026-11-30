@@ -68,6 +68,8 @@ pub struct OutUniforms {
     pub black: f32,
     pub pad: [f32; 3],
     pub tint: [f32; 4],
+    /// Ajuste de imagem: brilho (soma), contraste, saturação, gama (neutro 0,1,1,1).
+    pub adj: [f32; 4],
 }
 
 impl Default for OutUniforms {
@@ -97,6 +99,7 @@ impl Default for OutUniforms {
             a2: 0.0,
             rate: 2.1,
             black: 0.0,
+            adj: [0.0, 1.0, 1.0, 1.0],
             pad: [0.0; 3],
             tint: [1.0; 4],
         }
@@ -120,4 +123,4 @@ pub struct TrUniforms {
 
 const _: () = assert!(std::mem::size_of::<TrUniforms>() == 80);
 const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 192);
-const _: () = assert!(std::mem::size_of::<OutUniforms>() == 128);
+const _: () = assert!(std::mem::size_of::<OutUniforms>() == 144);

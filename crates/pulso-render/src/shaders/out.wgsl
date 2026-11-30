@@ -11,6 +11,8 @@ struct O {
   a1: f32, p2: f32, a2: f32, rate: f32,
   black: f32, pad0: f32, pad1: f32, pad2: f32,
   tint: vec4f,
+  // brilho, contraste, saturação, gama (ambiente e ajuste do DJ)
+  adj: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> o: O;
@@ -107,6 +109,9 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   c = fxk(c, o.p1, o.a1);
   c = fxk(c, o.p2, o.a2);
   c += o.flash * mix(vec3f(1.0), o.tint.rgb, 0.6) + vec3f(o.boom * 0.3);
+  c = pow(max(c, vec3f(0.0)), vec3f(1.0 / max(o.adj.w, 0.2)));
+  c = mix(vec3f(lum(c)), c, o.adj.z);
+  c = (c - 0.5) * o.adj.y + 0.5 + o.adj.x;
   let v = uv - 0.5;
   c *= 1.0 - dot(v, v) * (0.55 + o.tens * 1.3);
   return vec4f(c * o.int_ * (1.0 - o.black), 1.0);

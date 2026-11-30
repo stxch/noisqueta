@@ -369,6 +369,52 @@ fn update_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 }
 
+/// Brilho, contraste e reação à luz do lugar.
+fn look_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Brilho e ambiente", true, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ambiente:").small().color(DIM));
+            for (m, n, tip) in [
+                ("auto", "automático", "Lê a luz do lugar pelas câmeras: escuro tira o excesso de brilho, claro aumenta brilho, contraste e cor."),
+                ("escuro", "pista escura", "Festa no escuro: visual menos estourado."),
+                ("claro", "lugar claro", "Dia, luz acesa, ao ar livre: mais brilho e contraste."),
+                ("neutro", "neutro", "Sem ajuste de ambiente, só o seu."),
+            ] {
+                if ui.selectable_label(u.p.look.ambiente == m, n).on_hover_text(tip).clicked() {
+                    u.p.look.ambiente = m.into();
+                    u.changed = true;
+                }
+            }
+        });
+        egui::Grid::new("look").num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
+            let l = &mut u.p.look;
+            let mut ch = false;
+            ui.label("brilho");
+            ch |= ui.add(egui::Slider::new(&mut l.brilho, -0.3..=0.3).show_value(false)).changed();
+            ui.end_row();
+            ui.label("contraste");
+            ch |= ui.add(egui::Slider::new(&mut l.contraste, 0.6..=1.6).show_value(false)).changed();
+            ui.end_row();
+            ui.label("saturação");
+            ch |= ui.add(egui::Slider::new(&mut l.saturacao, 0.0..=1.6).show_value(false)).changed();
+            ui.end_row();
+            ui.label("gama");
+            ch |= ui.add(egui::Slider::new(&mut l.gama, 0.6..=1.6).show_value(false)).changed();
+            ui.end_row();
+            u.changed |= ch;
+        });
+        ui.horizontal(|ui| {
+            u.changed |= ui.checkbox(&mut u.p.look.cam_expo, "exposição automática das câmeras").on_hover_text("Clareia a imagem escura da câmera na festa e segura a imagem estourada.").changed();
+            if ui.small_button("zerar").clicked() {
+                let a = u.p.look.ambiente.clone();
+                u.p.look = Default::default();
+                u.p.look.ambiente = a;
+                u.changed = true;
+            }
+        });
+    });
+}
+
 /// Logo por cima do visual: nada, escudo NQT ou o PNG do DJ.
 fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Logo na tela", true, |ui| {
@@ -1253,7 +1299,7 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 fn tab_of(title: &str) -> usize {
     match title {
         "Meu perfil" | "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
-        "Logo na tela" => 4,
+        "Logo na tela" | "Brilho e ambiente" => 4,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,
@@ -1513,6 +1559,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 
     profiles_section(ui, u);
+    look_section(ui, u);
     style_section(ui, u);
     blocks_section(ui, u);
     overlay_section(ui, u);

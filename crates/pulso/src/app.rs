@@ -284,6 +284,10 @@ pub struct App {
     quit: bool,
     /// Cópia pequena do visual para o preview no celular.
     grab: Option<crate::grab::Grab>,
+    /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
+    cam_luma: f32,
+    room_luma: Option<f32>,
+    expo: f32,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -409,6 +413,9 @@ impl App {
             upd_reopen: false,
             quit: false,
             grab: None,
+            cam_luma: 0.4,
+            room_luma: None,
+            expo: 1.0,
         }
     }
 
@@ -1799,6 +1806,18 @@ impl App {
             if cam_mode {
                 let i = self.director.cur.min(self.rig.cams.len().saturating_sub(1));
                 if let Some((w, h, px)) = self.rig.take_frame(i, self.cam_force) {
+                    // luz média da imagem (1 pixel a cada 97): exposição e luz do lugar
+                    let (mut sum, mut n) = (0.0f32, 0u32);
+                    for c in px.chunks_exact(4).step_by(97) {
+                        sum += (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                        n += 1;
+                    }
+                    if n > 0 {
+                        let l = sum / n as f32;
+                        self.cam_luma += (l - self.cam_luma) * 0.15;
+                        let r = self.room_luma.get_or_insert(l);
+                        *r += (l - *r) * 0.01;
+                    }
                     g.renderer.set_media_rgba(w, h, px);
                     self.cam_force = false;
                 }
@@ -1868,6 +1887,7 @@ impl App {
             }
         }
         ou.black = ou.black.max(self.blackout);
+        ou.adj = self.p.look.adj(if cam_mode { self.room_luma } else { None });
         let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true, overlay: self.overlay_rect() };
         let mut tu = self.vis.theme_uniforms(&vs, tp, mirror, tb);
         crate::style::apply(&self.p.style, &mut tu, &mut ou);
@@ -1900,7 +1920,10 @@ impl App {
         if cam_mode {
             let look = self.rig.cams.get(self.director.cur).and_then(|c| self.p.cams.looks.get(&c.label));
             let (k, a) = look.map(|l| (l.lens as f32, l.amount)).unwrap_or((0.0, 0.0));
-            tu.lens = [k, a, self.p.cams.motion, 0.0];
+            // exposição automática: puxa a imagem para ~0,42 de luz média, devagar
+            let want = if self.p.look.cam_expo { (0.42 / self.cam_luma.max(0.04)).clamp(0.8, 2.4) } else { 1.0 };
+            self.expo += (want - self.expo) * 0.05;
+            tu.lens = [k, a, self.p.cams.motion, self.expo];
         }
         let frame = Frame { theme, tu, ou, tr, safety };
 

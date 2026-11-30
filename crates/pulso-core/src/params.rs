@@ -225,6 +225,48 @@ pub struct Params {
     pub auto_update: bool,
     /// Logo por cima do visual.
     pub overlay: OverlayConfig,
+    /// Brilho, contraste e reação à luz do ambiente.
+    pub look: LookConfig,
+}
+
+/// Ajuste de imagem. O automático lê a luz do lugar pelas câmeras.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookConfig {
+    /// "auto" (pelas câmeras), "escuro", "claro" ou "neutro".
+    pub ambiente: String,
+    pub brilho: f32,
+    pub contraste: f32,
+    pub saturacao: f32,
+    pub gama: f32,
+    /// Exposição automática da câmera no ar (clareia imagem escura de festa).
+    pub cam_expo: bool,
+}
+
+impl Default for LookConfig {
+    fn default() -> Self {
+        Self { ambiente: "auto".into(), brilho: 0.0, contraste: 1.0, saturacao: 1.0, gama: 1.0, cam_expo: true }
+    }
+}
+
+impl LookConfig {
+    /// Ajuste final [brilho, contraste, saturação, gama]. `room`: luz do lugar
+    /// medida pelas câmeras (0 escuro … 1 claro), se houver.
+    pub fn adj(&self, room: Option<f32>) -> [f32; 4] {
+        let k = match self.ambiente.as_str() {
+            "escuro" => Some(0.0),
+            "claro" => Some(1.0),
+            "auto" => room.map(|r| ((r - 0.12) / (0.5 - 0.12)).clamp(0.0, 1.0)),
+            _ => None,
+        };
+        // escuro: tira o excesso de brilho (a tela não cega a pista);
+        // claro: mais brilho, contraste e cor para vencer a luz ambiente
+        let (b, c, s, g) = match k {
+            Some(k) => (-0.06 + 0.16 * k, 0.95 + 0.3 * k, 1.0 + 0.2 * k, 0.95 + 0.15 * k),
+            None => (0.0, 1.0, 1.0, 1.0),
+        };
+        [b + self.brilho, c * self.contraste, s * self.saturacao, g * self.gama]
+    }
 }
 
 /// Logo por cima do visual (projetor e gravação).
@@ -436,6 +478,7 @@ impl Default for Params {
             genre_auto: true,
             auto_update: true,
             overlay: Default::default(),
+            look: Default::default(),
         }
     }
 }

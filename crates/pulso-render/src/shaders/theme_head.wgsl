@@ -98,7 +98,8 @@ fn src(p_in: vec2f) -> vec3f {
   if (u.mir > 0.5) { uv.x = -uv.x; }
   uv = mir(uv + 0.5);
   uv.y = 1.0 - uv.y;
-  return textureSampleLevel(tex, smp, uv, 0.0).rgb * lp.z;
+  let expo = select(1.0, u.lens.w, u.lens.w > 0.0);
+  return textureSampleLevel(tex, smp, uv, 0.0).rgb * lp.z * expo;
 }
 
 @fragment
