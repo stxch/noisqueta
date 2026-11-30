@@ -353,7 +353,8 @@ impl Controller {
                     ms.mir_x = !ms.mir_x;
                 }
             }
-            "load" if on => self.emit(Effect::ThemeStep { step: if d == 1 { 1 } else { -1 }, instant: false }),
+            // LOAD não mexe no visual: só o MIC LEVEL troca o efeito (e o tema fica no painel)
+            "load" => {}
             "xf" => {
                 ms.xf = val;
                 self.emit(Effect::Crossfader(val));
@@ -363,8 +364,6 @@ impl Controller {
                     if d2 != 64 {
                         self.emit(Effect::MediaStep(if d2 < 64 { 1 } else { -1 }));
                     }
-                } else if on {
-                    self.emit(Effect::ThemeStep { step: 1, instant: true });
                 }
             }
             "headMix" => ms.grain_b = val,

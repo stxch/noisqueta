@@ -1556,7 +1556,7 @@ impl App {
             KeyCode::KeyB => self.set_blackout(!self.blackout_on),
             KeyCode::KeyP => self.panic(),
             KeyCode::KeyT => self.set_hold(!self.hold),
-            KeyCode::KeyF => self.tr.phrase_sync(),
+            KeyCode::KeyG => self.tr.phrase_sync(),
             KeyCode::KeyN if self.p.blocks.enabled => {
                 let n = self.p.blocks.cur + 1;
                 self.block_enter(n);
