@@ -176,6 +176,13 @@ fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     u.changed = true;
                 }
             });
+            if ui
+                .checkbox(&mut u.p.rec.tracks, "Guardar vídeo e áudio separados também")
+                .on_hover_text("Além do MP4, gera \"<nome> - video.mp4\" (só imagem) e \"<nome> - audio.wav\" (som original), para acertar a sincronia em milissegundos num editor.")
+                .changed()
+            {
+                u.changed = true;
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&r.folder).small().color(DIM));
                 if ui.small_button("Mudar pasta").clicked() {

@@ -121,11 +121,13 @@ pub struct RecConfig {
     pub pip: bool,
     /// Atraso do áudio no MP4 final (ms).
     pub sync_ms: f32,
+    /// Além do MP4, guardar <nome> - video.mp4 e <nome> - audio.wav.
+    pub tracks: bool,
 }
 
 impl Default for RecConfig {
     fn default() -> Self {
-        Self { height: 1080, fps: 60, codec: "h264".into(), folder: String::new(), pip: false, sync_ms: 0.0 }
+        Self { height: 1080, fps: 60, codec: "h264".into(), folder: String::new(), pip: false, sync_ms: 0.0, tracks: false }
     }
 }
 

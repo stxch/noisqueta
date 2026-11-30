@@ -81,7 +81,7 @@ fn main() -> anyhow::Result<()> {
             let parts = recorder::find_partials(&dir);
             println!("{} gravação(ões) interrompida(s) em {}", parts.len(), dir.display());
             for b in parts {
-                match recorder::finalize(&b, 0.0) {
+                match recorder::finalize(&b, 0.0, false) {
                     Ok(p) => println!("recuperada: {}", p.display()),
                     Err(e) => println!("falhou {}: {e:#}", b.display()),
                 }

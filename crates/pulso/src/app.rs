@@ -587,6 +587,7 @@ impl App {
             codec: if self.p.rec.codec == "hevc" { recorder::Codec::Hevc } else { recorder::Codec::H264 },
             folder: self.rec_folder(),
             sync_ms: self.p.rec.sync_ms,
+            tracks: self.p.rec.tracks,
         }
     }
 
@@ -654,12 +655,12 @@ impl App {
         let Some(base) = self.partials.get(i).cloned() else { return };
         self.partials.remove(i);
         let fin = self.rec_finish.clone();
-        let sync = self.p.rec.sync_ms;
+        let (sync, tracks) = (self.p.rec.sync_ms, self.p.rec.tracks);
         if let Ok(mut f) = fin.lock() {
             *f = recorder::Finish::Working("Recuperando a gravação interrompida…".into());
         }
         std::thread::spawn(move || {
-            let r = recorder::finalize(&base, sync);
+            let r = recorder::finalize(&base, sync, tracks);
             if let Ok(mut f) = fin.lock() {
                 *f = match r {
                     Ok(p) => recorder::Finish::Done(p),

@@ -158,7 +158,13 @@ impl Stream {
                 c.args(["-hwaccel", "auto", "-stream_loop", "-1", "-i"]).arg(p);
             }
             Input::Camera(name) => {
-                c.args(["-f", "dshow", "-rtbufsize", "64M", "-video_size", "1280x720", "-i"]).arg(format!("video={name}"));
+                // baixa latência: sem buffer de entrada nem análise inicial; o
+                // leitor já descarta quadros velhos, então não precisa de fila grande
+                c.args([
+                    "-f", "dshow", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0",
+                    "-rtbufsize", "8M", "-video_size", "1280x720", "-i",
+                ])
+                .arg(format!("video={name}"));
             }
         }
         c.args(["-an", "-sn", "-vf", &format!("scale={w}:{h}:flags=bilinear"), "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);

@@ -51,6 +51,7 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
   ```powershell
   C:\dev\pulso-target\release\pulso.exe --recuperar
   ```
+- **Faixas separadas:** marque *Guardar vídeo e áudio separados também* para receber, além do MP4, `<nome> - video.mp4` (só imagem) e `<nome> - audio.wav` (som original), e acertar a sincronia em milissegundos num editor. O ajuste *Sincronia do áudio* já corrige o MP4 direto.
 - Funciona sem projetor. A webcam pode entrar em picture-in-picture só no vídeo gravado.
 
 ## Presets
@@ -67,6 +68,7 @@ Em **Tema → Presets**: escreva um nome e clique em **Salvar** para guardar os 
 | FLX4 não abre com o Rekordbox aberto | Precisa do Windows MIDI Services (Windows 11 24H2/25H2 atualizado). |
 | FPS baixo de repente | Monitor ou projetor em descanso; deixe ligado "Não deixar o Windows apagar a tela". |
 | Link sem ninguém na sessão | Libere o Pulso no firewall para **rede privada**; ligue o LINK no Rekordbox. |
+| Visual parece atrasado em relação ao som | TV ou projetor fora do *modo jogo* atrasam 30–100 ms: ligue o modo jogo/PC na TV. A webcam tem atraso próprio (~100 ms). Com Link, ajuste a compensação de latência. |
 | Imagem atrasada em relação ao som com Link | Ajuste a compensação de latência (padrão 20 ms). |
 
 Configuração em `%APPDATA%\Pulso\config.json` (mesmas chaves do `localStorage` da versão web).

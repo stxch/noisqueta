@@ -37,6 +37,8 @@ pub struct RecOptions {
     pub folder: PathBuf,
     /// Atraso aplicado ao áudio no MP4 final (ms; negativo adianta).
     pub sync_ms: f32,
+    /// Guardar também vídeo e áudio em arquivos separados.
+    pub tracks: bool,
 }
 
 /// Contadores lidos pelo painel.
@@ -248,7 +250,7 @@ impl Recorder {
         self.frame_tx = None; // fecha o canal: a thread de vídeo termina e fecha o ffmpeg
         let (video, audio) = (self.video.take(), self.audio.take());
         let base = self.base.clone();
-        let sync = self.opts.sync_ms;
+        let (sync, tracks) = (self.opts.sync_ms, self.opts.tracks);
         if let Ok(mut f) = finish.lock() {
             *f = Finish::Working("Fechando o vídeo…".into());
         }
@@ -263,7 +265,7 @@ impl Recorder {
             if let Ok(mut f) = finish.lock() {
                 *f = Finish::Working("Gerando o MP4…".into());
             }
-            let r = finalize(&base, sync);
+            let r = finalize(&base, sync, tracks);
             if let Ok(mut f) = finish.lock() {
                 *f = match r {
                     Ok(p) if errs.is_empty() => Finish::Done(p),
@@ -407,8 +409,11 @@ fn audio_writer(path: &Path, tap: TapShared, stop: Arc<AtomicBool>, st: Arc<RecS
     Ok(())
 }
 
-/// Junta `.parcial.mkv` + `.parcial.wav` num `.mp4` e apaga os parciais.
-pub fn finalize(base: &Path, sync_ms: f32) -> Result<PathBuf> {
+/// Junta `.parcial.mkv` + `.parcial.wav` num `.mp4` e apaga os parciais. Com
+/// `tracks`, guarda também as faixas separadas para ajustar a sincronia num
+/// editor: `<nome> - video.mp4` (só imagem) e `<nome> - audio.wav` (o áudio
+/// original, sem compressão e sem o ajuste de sincronia).
+pub fn finalize(base: &Path, sync_ms: f32, tracks: bool) -> Result<PathBuf> {
     let ff = pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado"))?;
     let (mkv, wav, log) = (partial(base, "mkv"), partial(base, "wav"), partial(base, "log"));
     let mp4 = PathBuf::from(format!("{}.mp4", base.display()));
@@ -429,6 +434,20 @@ pub fn finalize(base: &Path, sync_ms: f32) -> Result<PathBuf> {
     let out = c.stdin(Stdio::null()).output().context("rodar ffmpeg")?;
     if !out.status.success() {
         return Err(anyhow!("não consegui gerar o MP4: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    if tracks {
+        let vid = PathBuf::from(format!("{} - video.mp4", base.display()));
+        let mut c = Command::new(pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado"))?);
+        no_window(&mut c);
+        c.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&mkv);
+        c.args(["-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart"]).arg(&vid);
+        let out = c.stdin(Stdio::null()).output().context("rodar ffmpeg")?;
+        if !out.status.success() {
+            return Err(anyhow!("não consegui gerar a faixa de vídeo: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        if has_wav {
+            std::fs::rename(&wav, format!("{} - audio.wav", base.display())).context("guardar a faixa de áudio")?;
+        }
     }
     for p in [&mkv, &wav, &log] {
         let _ = std::fs::remove_file(p);
