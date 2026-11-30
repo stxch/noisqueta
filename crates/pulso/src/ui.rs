@@ -75,7 +75,7 @@ fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     });
                 }
             });
-            ui.label(RichText::new("trava a cor do set em todos os temas").small().color(DIM));
+
         });
         let slider = |ui: &mut egui::Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, a: &str, b: &str| {
             ui.horizontal(|ui| {
@@ -95,7 +95,7 @@ fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         if ch {
             u.changed = true;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("mudanças de tema").small().color(DIM));
             for (v, n) in [(0u32, "nunca"), (64, "raras"), (32, "médias"), (16, "frequentes")] {
                 if ui.selectable_label(u.p.tr_auto == v, n).clicked() {
@@ -205,6 +205,8 @@ fn live_controls(ui: &mut egui::Ui, u: &mut UiCtx) {
         if btn(ui, "Travar (T)", u.hold, CH, "Nada muda sozinho (tema, mídia, tema no drop); o visual continua reagindo ao som.") {
             u.actions.push(Action::Hold);
         }
+    });
+    ui.horizontal(|ui| {
         if ui
             .checkbox(&mut u.p.safety.safe_mode, "Safe Mode")
             .on_hover_text("Até 2 flashes por segundo (em vez de 3), flash e explosão mais fracos, sem strobo. O limitador de flash fica sempre ligado.")
@@ -485,17 +487,117 @@ fn band_color(b: &str) -> Color32 {
     }
 }
 
+// identidade NOISQUETA: preto sujo esverdeado, tinta lilás, vermelho de REC
+const INK: Color32 = Color32::from_rgb(0xe8, 0xe0, 0xec);
+const LIL: Color32 = Color32::from_rgb(0xc9, 0xa3, 0xe0);
+const BG: Color32 = Color32::from_rgb(0x0a, 0x0b, 0x0b);
+const BG2: Color32 = Color32::from_rgb(0x13, 0x12, 0x15);
+const LINE: Color32 = Color32::from_rgb(0x2b, 0x26, 0x30);
+
+/// Família "bebas" (títulos) e "marca" (pixo do logo).
+fn bebas(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("bebas".into()))
+}
+fn marca(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("marca".into()))
+}
+
 pub fn style(ctx: &egui::Context) {
+    // fontes livres embutidas (OFL/Apache, licenças em assets/fonts); as
+    // padrão do egui ficam atrás para símbolos que estas não têm
+    let mut fonts = egui::FontDefinitions::default();
+    let add = |f: &mut egui::FontDefinitions, name: &str, data: &'static [u8]| {
+        f.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
+    };
+    add(&mut fonts, "grotesk", include_bytes!("../assets/fonts/SpaceGrotesk.ttf"));
+    add(&mut fonts, "mono", include_bytes!("../assets/fonts/SpaceMono-Regular.ttf"));
+    add(&mut fonts, "bebas", include_bytes!("../assets/fonts/BebasNeue-Regular.ttf"));
+    add(&mut fonts, "marca", include_bytes!("../assets/fonts/PermanentMarker-Regular.ttf"));
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "grotesk".into());
+    fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "mono".into());
+    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (fam, first) in [("bebas", "bebas"), ("marca", "marca")] {
+        let mut v = vec![first.to_string()];
+        v.extend(fallback.iter().filter(|x| x.as_str() != first).cloned());
+        fonts.families.insert(egui::FontFamily::Name(fam.into()), v);
+    }
+    ctx.set_fonts(fonts);
+
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(0x0c, 0x08, 0x14);
-    v.window_fill = Color32::from_rgb(0x0c, 0x08, 0x14);
-    v.extreme_bg_color = Color32::from_rgb(0x05, 0x03, 0x08);
-    v.selection.bg_fill = Color32::from_rgb(0x3a, 0x2a, 0x55);
+    v.panel_fill = BG;
+    v.window_fill = BG;
+    v.extreme_bg_color = Color32::from_rgb(0x05, 0x06, 0x06);
+    v.faint_bg_color = BG2;
+    v.override_text_color = None;
+    v.hyperlink_color = LIL;
+    v.selection.bg_fill = Color32::from_rgb(0x5e, 0x3c, 0x78);
+    v.selection.stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+    v.window_stroke = egui::Stroke::new(1.0_f32, LINE);
+    let r = egui::CornerRadius::same(1);
+    for (w, fill, stroke) in [
+        (&mut v.widgets.noninteractive, BG, LINE),
+        (&mut v.widgets.inactive, BG2, LINE),
+        (&mut v.widgets.hovered, Color32::from_rgb(0x22, 0x1d, 0x27), LIL),
+        (&mut v.widgets.active, Color32::from_rgb(0x30, 0x26, 0x38), LIL),
+        (&mut v.widgets.open, BG2, LIL),
+    ] {
+        w.corner_radius = r;
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = egui::Stroke::new(1.0_f32, stroke);
+    }
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+    v.slider_trailing_fill = true;
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.slider_width = 190.0;
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(8.0, 4.0);
     });
+}
+
+/// Grão de filme por cima de toda a janela (bem leve), como o resto do app.
+fn grain(ctx: &egui::Context) {
+    let id = egui::Id::new("grao-tex");
+    let tex: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(id));
+    let tex = tex.unwrap_or_else(|| {
+        let n = 192usize;
+        let mut px = vec![0u8; n * n * 4];
+        let mut s = 0x9e3779b97f4a7c15u64;
+        for p in px.chunks_mut(4) {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let v = (s >> 56) as u8;
+            p.copy_from_slice(&[v, v, v, 255]);
+        }
+        let t = ctx.load_texture("grao", egui::ColorImage::from_rgba_unmultiplied([n, n], &px), egui::TextureOptions::NEAREST_REPEAT);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let screen = ctx.content_rect();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("grao")));
+    // a textura repete; muda de lugar a cada quadro para "ferver" de leve
+    let t = ctx.input(|i| i.time) as f32;
+    let off = egui::vec2((t * 37.0).fract(), (t * 53.0).fract());
+    let uv = egui::Rect::from_min_size(off.to_pos2(), egui::vec2(screen.width() / 192.0, screen.height() / 192.0));
+    p.image(tex.id(), screen, uv, Color32::from_white_alpha(9));
+}
+
+/// Logo pichado: NOISQUETA torto em marcador, com sombra lilás.
+fn logo(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), egui::Sense::hover());
+    let p = ui.painter();
+    let ang = -0.045;
+    let pos = rect.left_top() + egui::vec2(4.0, 10.0);
+    for (d, c) in [(egui::vec2(3.0, 3.0), Color32::from_rgb(0x4a, 0x2e, 0x5c)), (egui::vec2(0.0, 0.0), INK)] {
+        let g = p.layout_no_wrap("NOISQUETA".into(), marca(36.0), c);
+        p.add(egui::epaint::TextShape::new(pos + d, g, c).with_angle(ang));
+    }
+    p.text(rect.right_bottom() - egui::vec2(4.0, 2.0), egui::Align2::RIGHT_BOTTOM, "do underground, pro underground", egui::FontId::monospace(10.0), DIM);
 }
 
 fn meter(ui: &mut egui::Ui, label: &str, v: f32, color: Color32) {
@@ -523,6 +625,7 @@ fn color_edit(ui: &mut egui::Ui, hex: &mut String, changed: &mut bool) -> Color3
 }
 
 pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
+    grain(ctx);
     if *u.show_map {
         flx_window(ctx, u);
     }
@@ -531,7 +634,7 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
             egui::ScrollArea::vertical().show(ui, |ui| panel(ui, u));
         });
     }
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_rgb(5, 3, 8))).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_rgb(4, 5, 5))).show(ctx, |ui| {
         let avail = ui.available_size();
         let (mut w, mut h) = (avail.x, avail.x / u.preview_aspect.max(0.1));
         if h > avail.y - 64.0 {
@@ -561,8 +664,8 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
 
 /// Seção recolhível do painel (o egui lembra aberta/fechada durante a sessão).
 fn section(ui: &mut egui::Ui, title: &str, open: bool, f: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(2.0);
-    egui::CollapsingHeader::new(RichText::new(title).strong().size(14.5)).id_salt(title).default_open(open).show(ui, f);
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(RichText::new(title.to_uppercase()).font(bebas(21.0)).color(INK)).id_salt(title).default_open(open).show(ui, f);
 }
 
 /// Presets do tema atual: escolher, aplicar, salvar com nome, apagar, exportar/importar.
@@ -684,8 +787,7 @@ fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
 fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     let cur = u.p.theme_id();
     ui.add_space(6.0);
-    ui.heading(RichText::new("NOISQUETA").size(24.0).strong());
-    ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
+    logo(ui);
     ui.add_space(4.0);
     rec_section(ui, u);
     live_controls(ui, u);
