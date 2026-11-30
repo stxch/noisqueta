@@ -359,11 +359,30 @@ pub struct CamsConfig {
     pub plan: [[bool; 4]; 4],
     /// Ritmo dos cortes: 0,5 = corta o dobro, 2 = metade.
     pub pace: f32,
+    /// Dinamismo: impulso no corte e movimento lento entre cortes (0..1).
+    pub motion: f32,
+    /// Visual de cada câmera, pelo nome: lente, intensidade e tema próprio.
+    pub looks: BTreeMap<String, CamLook>,
+}
+
+/// Visual próprio de uma câmera.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CamLook {
+    /// 0 nenhuma, 1 olho de peixe, 2 câmera 360, 3 espelho de ônibus.
+    pub lens: u8,
+    pub amount: f32,
+    /// Tema que entra junto com esta câmera ("" = o tema do momento).
+    pub theme: String,
+}
+
+impl CamLook {
+    pub const LENSES: [&'static str; 4] = ["sem lente", "olho de peixe", "câmera 360", "espelho de ônibus"];
 }
 
 impl Default for CamsConfig {
     fn default() -> Self {
-        Self { auto: true, webcams: Vec::new(), phone: false, pip_second: true, spin_secondary: false, plan: [[true; 4]; 4], pace: 1.0 }
+        Self { auto: true, webcams: Vec::new(), phone: false, pip_second: true, spin_secondary: false, plan: [[true; 4]; 4], pace: 1.0, motion: 0.6, looks: BTreeMap::new() }
     }
 }
 

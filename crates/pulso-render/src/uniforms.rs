@@ -35,6 +35,9 @@ pub struct ThemeUniforms {
     pub ext: [f32; 4],
     /// Data para os carimbos: ano (2 dígitos), mês, dia; índice da câmera.
     pub ext2: [f32; 4],
+    /// Lente da câmera no ar: tipo (0 nenhuma, 1 olho de peixe, 2 câmera 360,
+    /// 3 espelho de ônibus), intensidade 0..1, dinamismo dos cortes 0..1, livre.
+    pub lens: [f32; 4],
 }
 
 #[repr(C)]
@@ -116,5 +119,5 @@ pub struct TrUniforms {
 }
 
 const _: () = assert!(std::mem::size_of::<TrUniforms>() == 80);
-const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 176);
+const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 192);
 const _: () = assert!(std::mem::size_of::<OutUniforms>() == 128);

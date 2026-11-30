@@ -13,6 +13,8 @@ struct U {
   ext: vec4f,
   // data (ano, mês, dia) e índice da câmera
   ext2: vec4f,
+  // lente da câmera (tipo, intensidade), dinamismo dos cortes, livre
+  lens: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -43,15 +45,60 @@ fn fbk(uv: vec2f, z: f32, r: f32) -> vec3f {
   return tfb(f + 0.5);
 }
 
-fn src(p: vec2f) -> vec3f {
-  if (u.has < 0.5) { return proc_(p); }
+// Lente por câmera e movimento de câmera entre cortes. Tipo 0 e dinamismo 0
+// deixam a imagem como antes (temas do web continuam idênticos).
+fn lens_p(p_in: vec2f) -> vec3f {
+  var p = p_in;
+  var shade = 1.0;
+  let a = clamp(u.lens.y, 0.0, 1.0);
+  let dyn_ = clamp(u.lens.z, 0.0, 1.0);
+  if (dyn_ > 0.0) {
+    // corte com impulso: entra 14% mais perto e assenta em ~0,4 s,
+    // depois aproxima devagar e deriva de lado até o próximo corte
+    let tc = u.ext.z;
+    let punch = 0.14 * exp(-tc * 7.0);
+    let drift = min(tc, 20.0) * 0.006;
+    let seed = u.ext2.w * 1.7;
+    p = p * (1.0 - (punch + drift) * dyn_) + vec2f(sin(seed), cos(seed * 1.3)) * drift * 0.6 * dyn_;
+  }
+  let r = length(p);
+  if (u.lens.x > 0.5 && u.lens.x < 1.5) {
+    // olho de peixe ajustável: barril de leve (a pequeno) a forte
+    p = p * (1.0 + a * 2.2 * r * r) / (1.0 + a * 0.45);
+  } else if (u.lens.x > 1.5 && u.lens.x < 2.5) {
+    // câmera 360 ("planetinha"): o chão da imagem vira o centro e o topo dá
+    // a volta na borda; ângulo espelhado para não ter costura
+    let ang = atan2(p.x, -p.y);
+    let ra = u.res.x / u.res.y;
+    let planet = vec2f((abs(ang) / (TAU * 0.5) - 0.5) * ra * 0.98, -0.5 + clamp(r * 1.35, 0.0, 1.0));
+    p = mix(p, planet, a);
+  } else if (u.lens.x > 2.5) {
+    // espelho convexo de ônibus: dentro do círculo cabe mais cena (bordas
+    // comprimidas), aro escuro; fora, a imagem normal mais apagada
+    let R = 0.47;
+    let k = r / R;
+    if (r < R) {
+      p = p * (1.0 + a * 2.4 * k * k) / (1.0 + a * 0.25);
+      shade = 1.0 + 0.12 * a * (1.0 - k);
+    } else {
+      shade = mix(1.0, 0.35, a);
+    }
+    shade *= 1.0 - a * 0.9 * exp(-abs(r - R) * 90.0);
+  }
+  return vec3f(p, shade);
+}
+
+fn src(p_in: vec2f) -> vec3f {
+  if (u.has < 0.5) { return proc_(p_in); }
+  let lp = lens_p(p_in);
+  let p = lp.xy;
   let ra = u.res.x / u.res.y;
   let ta = u.texres.x / max(u.texres.y, 1.0);
   var uv = select(vec2f(p.x / ta, p.y), vec2f(p.x / ra, p.y * ta / ra), ra > ta);
   if (u.mir > 0.5) { uv.x = -uv.x; }
   uv = mir(uv + 0.5);
   uv.y = 1.0 - uv.y;
-  return textureSampleLevel(tex, smp, uv, 0.0).rgb;
+  return textureSampleLevel(tex, smp, uv, 0.0).rgb * lp.z;
 }
 
 @fragment

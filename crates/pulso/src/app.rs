@@ -1136,6 +1136,12 @@ impl App {
         self.rec_event(format!("camera:{label}"));
         self.director.set(n);
         self.cam_index = n as u32;
+        // câmera com tema próprio: o tema troca junto com o corte
+        if let Some(t) = self.p.cams.looks.get(&label).and_then(|l| ThemeId::from_key(&l.theme)) {
+            if t != self.p.theme_id() {
+                self.set_theme(t, true);
+            }
+        }
         self.cam_cut_at = Some(Instant::now());
         self.cam_force = true;
     }
@@ -1845,6 +1851,11 @@ impl App {
             lt[3] as f32 * 3600.0 + lt[4] as f32 * 60.0 + lt[5] as f32 + lt[6] as f32 / 1000.0,
         ];
         tu.ext2 = [(lt[0] % 100) as f32, lt[1] as f32, lt[2] as f32, self.cam_index as f32];
+        if cam_mode {
+            let look = self.rig.cams.get(self.director.cur).and_then(|c| self.p.cams.looks.get(&c.label));
+            let (k, a) = look.map(|l| (l.lens as f32, l.amount)).unwrap_or((0.0, 0.0));
+            tu.lens = [k, a, self.p.cams.motion, 0.0];
+        }
         let frame = Frame { theme, tu, ou, tr, safety };
 
         let (rw, rh) = {

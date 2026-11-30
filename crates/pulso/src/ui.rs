@@ -243,7 +243,7 @@ fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 }
 
-fn theme_pick(ui: &mut egui::Ui, id: &str, key: &mut String) -> bool {
+fn theme_pick(ui: &mut egui::Ui, id: impl std::hash::Hash, key: &mut String) -> bool {
     let mut ch = false;
     let cur = ThemeId::from_key(key).map(|t| t.def().name).unwrap_or("tema");
     egui::ComboBox::from_id_salt(id).selected_text(RichText::new(cur).small()).width(88.0).show_ui(ui, |ui| {
@@ -586,6 +586,13 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             ui.label(RichText::new("ritmo dos cortes").small().color(DIM));
             u.changed |= ui.add(egui::Slider::new(&mut u.p.cams.pace, 2.0..=0.5).show_value(false).text("mais cortes →")).changed();
         });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("dinamismo").small().color(DIM));
+            u.changed |= ui
+                .add(egui::Slider::new(&mut u.p.cams.motion, 0.0..=1.0).show_value(false))
+                .on_hover_text("Impulso de zoom em cada corte e movimento lento de câmera entre os cortes. 0 = corte seco e imagem parada.")
+                .changed();
+        });
         u.changed |= ui
             .checkbox(&mut u.p.cams.spin_secondary, "câmeras não principais podem girar")
             .on_hover_text("A Principal nunca gira (rotação, caleidoscópio, Spiral): é o foco da gravação. Ligue para deixar as outras girarem.")
@@ -616,6 +623,28 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 if ui.small_button("×").on_hover_text("tirar esta câmera").clicked() {
                     u.actions.push(Action::CamRemove(i));
                 }
+            });
+            // visual próprio da câmera: lente com intensidade e tema
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                let look = u.p.cams.looks.entry(c.label.clone()).or_default();
+                let mut ch = false;
+                egui::ComboBox::from_id_salt(("lente", i)).selected_text(pulso_core::params::CamLook::LENSES[look.lens.min(3) as usize]).width(120.0).show_ui(ui, |ui| {
+                    for (k, n) in pulso_core::params::CamLook::LENSES.iter().enumerate() {
+                        if ui.selectable_label(look.lens == k as u8, *n).clicked() {
+                            look.lens = k as u8;
+                            if look.amount == 0.0 {
+                                look.amount = 0.5;
+                            }
+                            ch = true;
+                        }
+                    }
+                });
+                if look.lens > 0 {
+                    ch |= ui.add(egui::Slider::new(&mut look.amount, 0.0..=1.0).show_value(false)).on_hover_text("intensidade da lente").changed();
+                }
+                ch |= theme_pick(ui, ("tema-cam", i), &mut look.theme);
+                u.changed |= ch;
             });
         }
         // webcams do notebook ainda não adicionadas
