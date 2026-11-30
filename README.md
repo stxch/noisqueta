@@ -1,4 +1,4 @@
-# Pulso
+# NOISQUETA (NQT)
 
 Visuais reativos para sets de DJ: grave, médio, agudo e caixa comandando cor, forma e movimento, com a Pioneer DDJ-FLX4, o Ableton Link do Rekordbox, saída para projetor e gravação do set.
 
@@ -24,13 +24,13 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
    - *Sincronia*: deve mostrar "1 app na sessão" e o BPM do Rekordbox.
    - *DDJ-FLX4*: "reconhecida". "Ver mapa da FLX4" mostra cada controle acendendo.
    - *Saída*: a tela cheia vai sozinha para o projetor. O painel fica no notebook.
-4. **REC** (topo do painel) grava o visual + o áudio do master em `Vídeos\Pulso`.
+4. **REC** (topo do painel) grava o visual + o áudio do master em `Vídeos\NOISQUETA`.
 
 ## Atalhos
 
 | Tecla | Ação |
 |---|---|
-| 1–5 | Temas (com transição; Shift = corte seco) |
+| 1–9, 0 | Temas (5–0: família Câmera) (com transição; Shift = corte seco) |
 | ← → / espaço | Mídia anterior / próxima |
 | W | Webcam |
 | K | Caleidoscópio liga/desliga |
@@ -39,6 +39,7 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
 | B | Blackout (de novo volta a imagem) |
 | P | Pânico: tela escura, Safe Mode e trocas automáticas paradas |
 | T | Travar: nada muda sozinho, o visual continua reagindo |
+| C | Próxima câmera (corte na mão) |
 
 **Segurança visual:** o limitador de flash fica sempre ligado e segura a tela em até 3 flashes por segundo (2 no Safe Mode), inclusive de vídeos importados. Nenhum software garante segurança para pessoas fotossensíveis; evite strobo perto de quem pede.
 
@@ -71,8 +72,12 @@ Em **Tema → Presets**: escreva um nome e clique em **Salvar** para guardar os 
 | Visual parece atrasado em relação ao som | TV ou projetor fora do *modo jogo* atrasam 30–100 ms: ligue o modo jogo/PC na TV. A webcam tem atraso próprio (~100 ms). Com Link, ajuste a compensação de latência. |
 | Imagem atrasada em relação ao som com Link | Ajuste a compensação de latência (padrão 20 ms). |
 
-Configuração em `%APPDATA%\Pulso\config.json` (mesmas chaves do `localStorage` da versão web).
+Configuração em `%APPDATA%\NOISQUETA\config.json` (mesmas chaves do `localStorage` da versão web).
 
 ## Licença
 
 O Ableton Link (crate `rusty_link`) é GPL-2.0: um executável com o Link fica sob GPL se for distribuído. `cargo build --release -p pulso --no-default-features` gera uma versão sem o Link.
+
+## Novidades (30/11/2026)
+
+Câmeras do set (webcam + celulares pela rede local, com papel e direção automática), família Câmera (Visão Noturna, Espelho 360, Recorte, VHS, Cybershot, Found Footage), Estilo do set, Playlist do set (XML do Rekordbox com sugestões), cortes 9:16 dos drops com legenda, gravação por QuickSync/AMF. Passo a passo em `TESTAR.md`.
