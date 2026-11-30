@@ -122,8 +122,7 @@ impl Preset {
                     dk,
                     vec![],
                     &format!(
-                        "Depende do modo: Hot cue = flash colorido · Pad FX = efeito {} enquanto segura · Beat jump = salto lateral · Sampler = mídia {} · Beat loop = stutter de {} batida(s) · Keyboard/Key shift = muda o tom das cores.",
-                        FXN[i],
+                        "Depende do modo: Hot cue = flash colorido · Pad FX = o visual do efeito sonoro deste pad (aba Pads e FX) · Beat jump = salto lateral · Sampler = mídia {} · Beat loop = stutter de {} batida(s) · Keyboard/Key shift = muda o tom das cores.",
                         i + 1,
                         LOOPB[i]
                     ),

@@ -96,7 +96,7 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   c += (hash(FC + fract(o.t2 * 24.0) * vec2f(71.0, 13.0)) - 0.5) * o.gr * (0.25 + 0.3 * o.h2);
   c = fxk(c, o.p1, o.a1);
   c = fxk(c, o.p2, o.a2);
-  c += o.flash * mix(vec3f(1.0), o.tint.rgb, 0.6) + vec3f(o.boom * 0.55);
+  c += o.flash * mix(vec3f(1.0), o.tint.rgb, 0.6) + vec3f(o.boom * 0.3);
   let v = uv - 0.5;
   c *= 1.0 - dot(v, v) * (0.55 + o.tens * 1.3);
   return vec4f(c * o.int_ * (1.0 - o.black), 1.0);

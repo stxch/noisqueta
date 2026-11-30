@@ -207,6 +207,8 @@ pub struct Params {
     pub style: StyleConfig,
     /// Playlist do set (XML do Rekordbox) e preferências do DJ.
     pub set: SetConfig,
+    /// O que cada pad do Pad FX e cada Beat FX faz (efeito sonoro → visual).
+    pub fxmap: crate::fxmap::FxMap,
 }
 
 /// Playlist do set: de onde veio, qual está ativa, faixa atual e o que o DJ
@@ -305,6 +307,7 @@ impl Default for Params {
             cams: Default::default(),
             style: Default::default(),
             set: Default::default(),
+            fxmap: Default::default(),
         }
     }
 }

@@ -2,10 +2,10 @@
 //!
 //! Cada câmera tem um papel (principal, controladora, público, secundária). A
 //! direção olha o momento da música (groove, build-up, drop, breakdown) e:
-//! - no groove corta a cada 8 ou 16 batidas, no tempo 1, alternando com peso
+//! - no groove corta a cada 16 ou 32 batidas, no tempo 1, alternando com peso
 //!   pelo papel (a principal aparece mais);
-//! - no build-up aproxima: prefere a controladora e a principal e corta cada
-//!   vez mais rápido conforme a tensão sobe (8 → 4 → 2 batidas);
+//! - no build-up aproxima: prefere a controladora e a principal e corta mais
+//!   rápido conforme a tensão sobe (8 → 4 batidas);
 //! - no drop corta na hora para o plano mais aberto (público) e segura 8
 //!   batidas;
 //! - no breakdown fica num plano só, lento (32 batidas);
@@ -141,15 +141,13 @@ impl Director {
         match m {
             Moment::Groove => {
                 if mix(beat ^ self.seed) % 3 == 0 {
-                    16
+                    32
                 } else {
-                    8
+                    16
                 }
             }
             Moment::BuildUp => {
-                if tension > 0.75 {
-                    2
-                } else if tension > 0.5 {
+                if tension > 0.6 {
                     4
                 } else {
                     8
@@ -178,7 +176,7 @@ impl Director {
             self.drop_hold -= 1;
             return None;
         }
-        let on_grid = beat % 4 == 0 || (self.moment == Moment::BuildUp && tension > 0.75 && beat % 2 == 0);
+        let on_grid = beat % 4 == 0;
         if self.beats_since_cut >= self.next_cut && on_grid {
             let n = self.pick(cams, self.moment, beat)?;
             if n != self.cur {
@@ -249,8 +247,8 @@ mod tests {
                 cuts += 1;
             }
         }
-        // 256 batidas com cortes a cada 8 ou 16: entre 16 e 32 cortes
-        assert!((14..=33).contains(&cuts), "cortes: {cuts}");
+        // 256 batidas com cortes a cada 16 ou 32: entre 8 e 16 cortes
+        assert!((7..=17).contains(&cuts), "cortes: {cuts}");
     }
 
     #[test]

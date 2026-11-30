@@ -1276,6 +1276,14 @@ impl App {
         }
         self.ctl.link_beat = link_on.then_some(self.li.beat);
 
+        // mapa dos efeitos: a config manda; o seletor de Beat FX da controladora volta para a config
+        if self.ctl.fxmap.beat_cur != self.p.fxmap.beat_cur && self.ctl.fxmap.beat == self.p.fxmap.beat {
+            self.p.fxmap.beat_cur = self.ctl.fxmap.beat_cur;
+            self.dirty = true;
+        }
+        if self.ctl.fxmap != self.p.fxmap {
+            self.ctl.fxmap = self.p.fxmap.clone();
+        }
         self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
         self.apply_drop();
         let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale * self.p.style.speed.clamp(0.25, 2.0));

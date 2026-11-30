@@ -4,7 +4,7 @@
 //! O que mexe em coisas de fora (tema, mídia, troca automática…) sai como
 //! `Effect` numa fila pré-alocada que o app esvazia a cada quadro.
 
-use crate::preset::{fmt_key, Preset, FXN, LOOPB, PADMODES, RATES};
+use crate::preset::{fmt_key, Preset, LOOPB, PADMODES, RATES};
 use pulso_core::Signals;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -168,6 +168,16 @@ pub struct Controller {
     pub msg_count: u64,
     /// Batida do Ableton Link, quando ativo (o app define antes do `tick`).
     pub link_beat: Option<f64>,
+    /// Efeito sonoro de cada pad e do Beat FX (o app copia da config).
+    pub fxmap: pulso_core::fxmap::FxMap,
+    /// Pad FX segurado agora: efeito, pad, se está apertado e o envelope.
+    pad_snd: pulso_core::fxmap::SoundFx,
+    pad_idx: u8,
+    pad_held: bool,
+    pad_env: f32,
+    beat_env: f32,
+    /// Relógio dos LFOs dos efeitos (flanger, phaser…).
+    fx_t: f32,
 }
 
 impl Default for Controller {
@@ -192,6 +202,13 @@ impl Controller {
             clock: 0.0,
             msg_count: 0,
             link_beat: None,
+            fxmap: Default::default(),
+            pad_snd: Default::default(),
+            pad_idx: 0,
+            pad_held: false,
+            pad_env: 0.0,
+            beat_env: 0.0,
+            fx_t: 0.0,
         }
     }
 
@@ -344,8 +361,10 @@ impl Controller {
             }
             "headMix" => ms.grain_b = val,
             "fxSel" if on => {
-                ms.fx.kind = (ms.fx.kind + if v.is_empty() { 1 } else { 7 }) % 8;
-                self.last = LastMsg::FxSelect(ms.fx.kind);
+                // segue o seletor do Beat FX da controladora pela lista do DJ
+                let n = self.fxmap.beat.len().max(1);
+                self.fxmap.beat_cur = (self.fxmap.beat_cur + if v.is_empty() { 1 } else { n - 1 }) % n;
+                self.last = LastMsg::FxSelect(self.fxmap.beat_cur as u8);
             }
             "beatL" if on => {
                 ms.fx.rate = (ms.fx.rate + 1).min(4);
@@ -382,12 +401,15 @@ impl Controller {
                     ms.hue_kick = (idx as f32 + 1.0) / 8.0;
                 }
             }
+            // Pad FX: o efeito que o DJ pôs neste pad no Rekordbox
             1 | 5 => {
+                let bank = if mode == 5 { &self.fxmap.pad2 } else { &self.fxmap.pad1 };
                 if on {
-                    ms.p1 = idx;
-                    ms.p1_t = if mode == 5 { 1.0 } else { 0.8 };
-                } else if ms.p1 == idx {
-                    ms.p1_t = 0.0;
+                    self.pad_snd = bank.get(idx as usize).copied().unwrap_or_default();
+                    self.pad_idx = idx;
+                    self.pad_held = true;
+                } else if self.pad_idx == idx {
+                    self.pad_held = false;
                 }
             }
             2 if on => ms.off_x += if idx % 2 == 1 { 1.0 } else { -1.0 } * (0.06 + 0.05 * (idx >> 1) as f32),
@@ -495,6 +517,43 @@ impl Controller {
         ms.black_s += (bt - ms.black_s) * (1.0 - (-dt / 0.15).exp());
         self.beat_boost *= (-dt / 0.12).exp();
         sig.beat = sig.beat.max(self.beat_boost);
+        self.sound_fx(dt, bps);
+    }
+
+    /// Pad FX e Beat FX: o visual de cada efeito imita o som, com ataque
+    /// rápido e a cauda do próprio efeito (eco e reverb somem devagar).
+    fn sound_fx(&mut self, dt: f32, bps: f32) {
+        use pulso_core::fxmap::SoundFx;
+        self.fx_t += dt;
+        let k = self.fxmap.strength.clamp(0.0, 1.5);
+        // pad: ataque de 30 ms; ao soltar, a cauda do efeito
+        let tail = self.pad_snd.tail();
+        let target = if self.pad_held { 1.0 } else { 0.0 };
+        let tau = if self.pad_held { 0.03 } else { tail };
+        self.pad_env += (target - self.pad_env) * (1.0 - (-dt / tau).exp());
+        let beat_fx = self.fxmap.beat.get(self.fxmap.beat_cur).copied().unwrap_or_default();
+        let bt = if self.ms.fx.on { 0.35 + 0.65 * self.ms.fx.level } else { 0.0 };
+        let btau = if self.ms.fx.on { 0.04 } else { beat_fx.tail() };
+        self.beat_env += (bt - self.beat_env) * (1.0 - (-dt / btau).exp());
+        // fase no tempo: Beat FX na subdivisão escolhida; pad em 1/2 batida
+        let beat_pos = match self.link_beat {
+            Some(b) => b as f32,
+            None => self.clock as f32 * bps,
+        };
+        let beat_rate = RATES[self.ms.fx.rate];
+        // o Beat FX não usa mais os efeitos fixos do passe final
+        self.ms.fx.a = 0.0;
+        self.ms.p1_t = 0.0;
+        let (pad, pa) = (self.pad_snd, self.pad_env * k);
+        let (bfx, ba) = (beat_fx, self.beat_env * k);
+        let t = self.fx_t;
+        if pa > 0.01 {
+            apply_fx(&mut self.ms, pad, pa, beat_pos / 0.5, t, dt);
+        }
+        if ba > 0.01 {
+            apply_fx(&mut self.ms, bfx, ba, beat_pos / beat_rate, t, dt);
+        }
+        let _ = SoundFx::Nenhum;
     }
 
     /// Texto da linha de monitor (`midiMon`), montado só quando a interface pede.
@@ -517,11 +576,11 @@ impl Controller {
             ),
             LastMsg::Unknown(k) => format!("Sinal fora do preset: {}", fmt_key(k)),
             LastMsg::Learned { idx, key } => format!("{} aprendido: {}", self.preset.ctls[idx].name, fmt_key(key)),
-            LastMsg::FxSelect(k) => format!("Beat FX visual: {}", FXN[k as usize]),
+            LastMsg::FxSelect(k) => format!("Beat FX: {}", self.fxmap.beat.get(k as usize).map(|f| f.label()).unwrap_or("?")),
             LastMsg::FxRate(r) => format!("Ritmo do FX: {} batida(s)", RATES[r]),
             LastMsg::FxOn(on) => {
                 if on {
-                    format!("Beat FX visual ligado: {}", FXN[self.ms.fx.kind as usize])
+                    format!("Beat FX ligado: {}", self.fxmap.beat.get(self.fxmap.beat_cur).map(|f| f.label()).unwrap_or("?"))
                 } else {
                     "Beat FX visual desligado".into()
                 }
@@ -599,18 +658,26 @@ mod tests {
     #[test]
     fn pads_e_beat_fx() {
         let mut c = Controller::new();
-        c.on_midi([0x97, 0x10 | 4, 127]); // pad FX 1, pad 5 (RGB)
+        // pad FX 1, pad 7 = Flanger no mapa padrão: separação RGB que vai e volta
+        c.on_midi([0x97, 0x10 | 6, 127]);
         run(&mut c, 10);
         assert_eq!(c.ms.p1, 4);
-        assert!(c.ms.a1 > 0.7);
-        c.on_midi([0x87, 0x10 | 4, 0]); // solta (note off)
-        run(&mut c, 30);
-        assert!(c.ms.a1 < 0.05);
-        c.on_midi([0x94, 0x63, 127]); // FX SELECT
+        assert!(c.ms.a1 > 0.1, "flanger a1 {}", c.ms.a1);
+        c.on_midi([0x87, 0x10 | 6, 0]); // solta (note off)
+        run(&mut c, 60);
+        assert!(c.ms.a1 < 0.05, "sumiu depois da cauda: {}", c.ms.a1);
+        // pad 1 = Echo: rastro, com cauda longa depois de soltar
+        c.on_midi([0x97, 0x10, 127]);
+        run(&mut c, 10);
+        assert!(c.ms.trail_b > 0.6, "echo trail {}", c.ms.trail_b);
+        c.on_midi([0x87, 0x10, 0]);
+        run(&mut c, 6);
+        assert!(c.ms.trail_b > 0.5, "cauda do echo {}", c.ms.trail_b);
+        c.on_midi([0x94, 0x63, 127]); // FX SELECT: Delay -> Echo
         c.on_midi([0x94, 0x47, 127]); // FX ON
         run(&mut c, 30);
-        assert_eq!(c.ms.fx.kind, 1);
-        assert!(c.ms.fx.on && c.ms.fx.a > 0.5);
+        assert_eq!(c.fxmap.beat[c.fxmap.beat_cur], pulso_core::fxmap::SoundFx::Echo);
+        assert!(c.ms.fx.on && c.ms.trail_b > 0.6);
         c.on_midi([0x99, 0x30 | 2, 127]); // deck 2, sampler, pad 3
         assert!(c.effects.contains(&Effect::MediaSelect(2)));
     }
@@ -659,5 +726,71 @@ mod tests {
         let s = run(&mut c, 30);
         assert!((s.bass - 0.5).abs() < 1e-4, "deck 1 fora do ar não deveria cortar o grave");
         assert!(c.effects.contains(&Effect::Crossfader(1.0)));
+    }
+}
+
+/// Soma o visual de um efeito sonoro aos efeitos globais. `a` 0..1 (envelope ×
+/// força), `ph` = posição em subdivisões (inteiro = uma repetição do efeito),
+/// `t` = relógio dos LFOs. Tudo leve: o efeito acompanha o som, não domina.
+fn apply_fx(ms: &mut Ms, fx: pulso_core::fxmap::SoundFx, a: f32, ph: f32, t: f32, dt: f32) {
+    use pulso_core::fxmap::SoundFx::*;
+    let a = a.min(1.5);
+    // porta no ritmo, nunca acima de 8 Hz (o limitador de flash segue valendo)
+    let gate = |ph: f32| if ph.fract() < 0.5 { 1.0 } else { 0.0 };
+    let side = |ph: f32| if (ph.floor() as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+    match fx {
+        Nenhum => {}
+        Echo => ms.trail_b = ms.trail_b.max(0.55 + 0.35 * a),
+        Delay => {
+            ms.trail_b = ms.trail_b.max(0.5 + 0.3 * a);
+            ms.off_x += 0.012 * a * gate(ph);
+        }
+        PingPong => {
+            ms.trail_b = ms.trail_b.max(0.5 + 0.3 * a);
+            ms.off_x = 0.03 * a * side(ph);
+        }
+        Reverb => {
+            ms.trail_b = ms.trail_b.max(0.75 + 0.2 * a);
+            ms.rad = ms.rad.max(0.35 * a);
+        }
+        Spiral => {
+            ms.trail_b = ms.trail_b.max(0.6 + 0.3 * a);
+            ms.rot += 0.9 * a * dt;
+            ms.rad = ms.rad.max(0.2 * a);
+        }
+        Trans => ms.int *= 1.0 - 0.7 * a.min(1.0) * (1.0 - gate(ph)),
+        Flanger => {
+            let l = 0.5 + 0.5 * (t * std::f32::consts::TAU * 0.5).sin();
+            ms.p1 = 4; // separação RGB
+            ms.a1 = ms.a1.max(0.5 * a * l);
+            ms.hue_j += 0.06 * a * (l - 0.5);
+        }
+        Phaser => {
+            let s = (t * std::f32::consts::TAU * 0.35).sin();
+            ms.off_x += 0.008 * a * s;
+            ms.hue_j += 0.04 * a * s;
+        }
+        Filter => ms.filt = ms.filt.min(-0.75 * a.min(1.0)),
+        Pitch => {
+            ms.time_scale *= 1.0 + 0.8 * a;
+            ms.rad = ms.rad.max(0.15 * a);
+        }
+        Roll | SlipRoll => {
+            ms.int *= 1.0 - 0.45 * a.min(1.0) * (1.0 - gate(ph));
+            ms.trail_b = ms.trail_b.max(0.6 * a.min(1.0));
+        }
+        VinylBrake => {
+            ms.time_scale *= (1.0 - 0.95 * a.min(1.0)).max(0.0);
+            ms.int *= 1.0 - 0.45 * a.min(1.0);
+        }
+        Helix => {
+            ms.rot += 0.6 * a * dt;
+            ms.hue_j += 0.12 * a * (t * 0.5).fract();
+        }
+        Noise => ms.grain_b = ms.grain_b.max(0.8 * a),
+        Crush => {
+            ms.p1 = 5; // mosaico
+            ms.a1 = ms.a1.max(0.45 * a);
+        }
     }
 }

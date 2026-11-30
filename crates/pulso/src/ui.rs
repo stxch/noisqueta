@@ -41,6 +41,64 @@ pub struct RecUi {
     pub folder: String,
 }
 
+/// Efeitos dos pads: o que o DJ pôs em cada pad do Pad FX e na lista do Beat
+/// FX do Rekordbox; o visual de cada um imita o som.
+fn fx_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    use pulso_core::fxmap::SoundFx;
+    section(ui, "Efeitos dos pads", true, |ui| {
+        ui.label(RichText::new("Escolha o efeito que está em cada pad no seu Rekordbox. A imagem faz o mesmo que o som: eco repete, reverb espalha e demora a sumir, roll repete no ritmo, trans corta a luz, vinyl brake freia.").small().color(DIM));
+        let mut ch = false;
+        let pick = |ui: &mut egui::Ui, id: (&str, usize), fx: &mut SoundFx| -> bool {
+            let mut c = false;
+            egui::ComboBox::from_id_salt(id).selected_text(fx.label()).width(104.0).show_ui(ui, |ui| {
+                for f in SoundFx::ALL {
+                    if ui.selectable_label(*fx == f, f.label()).on_hover_text(f.visual()).clicked() {
+                        *fx = f;
+                        c = true;
+                    }
+                }
+            });
+            c
+        };
+        for (bank, name) in [(0usize, "PAD FX 1"), (1, "PAD FX 2")] {
+            ui.label(RichText::new(name).font(bebas(17.0)));
+            egui::Grid::new(("pads", bank)).num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
+                for i in 0..8 {
+                    let fx = if bank == 0 { &mut u.p.fxmap.pad1[i] } else { &mut u.p.fxmap.pad2[i] };
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("pad {}", i + 1)).small().color(DIM));
+                        ch |= pick(ui, if bank == 0 { ("p1", i) } else { ("p2", i) }, fx);
+                    });
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("BEAT FX").font(bebas(17.0)));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("agora:").small().color(DIM));
+            let n = u.p.fxmap.beat.len();
+            for i in 0..n {
+                let f = u.p.fxmap.beat[i];
+                if ui.selectable_label(u.p.fxmap.beat_cur == i, f.label()).on_hover_text(f.visual()).clicked() {
+                    u.p.fxmap.beat_cur = i;
+                    ch = true;
+                }
+            }
+        });
+        ui.label(RichText::new("O seletor FX SELECT da FLX4 anda nesta lista na mesma ordem do Rekordbox; se ficar dessincronizado, clique no efeito que está aceso lá.").small().color(DIM));
+        ui.horizontal(|ui| {
+            ui.label("força dos efeitos");
+            ch |= ui.add(egui::Slider::new(&mut u.p.fxmap.strength, 0.0..=1.5).show_value(false)).changed();
+        });
+        if ch {
+            u.changed = true;
+        }
+    });
+}
+
 /// Playlist do set: XML do Rekordbox, faixa atual, tema e energia por faixa,
 /// sugestões de próxima faixa.
 fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
@@ -625,7 +683,7 @@ pub struct UiCtx<'a> {
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
 const CM: Color32 = Color32::from_rgb(0xff, 0xc2, 0x1f);
 const CH: Color32 = Color32::from_rgb(0x22, 0xe6, 0xff);
-const DIM: Color32 = Color32::from_rgb(0xa5, 0x9c, 0xb3);
+const DIM: Color32 = Color32::from_rgb(0x9a, 0x9a, 0x9a);
 
 fn band_color(b: &str) -> Color32 {
     match b {
@@ -636,19 +694,16 @@ fn band_color(b: &str) -> Color32 {
     }
 }
 
-// identidade NOISQUETA: preto sujo esverdeado, tinta lilás, vermelho de REC
-const INK: Color32 = Color32::from_rgb(0xe8, 0xe0, 0xec);
-const LIL: Color32 = Color32::from_rgb(0xc9, 0xa3, 0xe0);
-const BG: Color32 = Color32::from_rgb(0x0a, 0x0b, 0x0b);
-const BG2: Color32 = Color32::from_rgb(0x13, 0x12, 0x15);
-const LINE: Color32 = Color32::from_rgb(0x2b, 0x26, 0x30);
+// identidade NOISQUETA (camisa): preto, branco, xadrez; vermelho só no REC
+const INK: Color32 = Color32::from_rgb(0xee, 0xee, 0xee);
+const LIL: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
+const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x07);
+const BG2: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+const LINE: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2c);
 
 /// Família "bebas" (títulos) e "marca" (pixo do logo).
 fn bebas(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("bebas".into()))
-}
-fn marca(size: f32) -> egui::FontId {
-    egui::FontId::new(size, egui::FontFamily::Name("marca".into()))
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -661,11 +716,11 @@ pub fn style(ctx: &egui::Context) {
     add(&mut fonts, "grotesk", include_bytes!("../assets/fonts/SpaceGrotesk.ttf"));
     add(&mut fonts, "mono", include_bytes!("../assets/fonts/SpaceMono-Regular.ttf"));
     add(&mut fonts, "bebas", include_bytes!("../assets/fonts/BebasNeue-Regular.ttf"));
-    add(&mut fonts, "marca", include_bytes!("../assets/fonts/PermanentMarker-Regular.ttf"));
+
     fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "grotesk".into());
     fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "mono".into());
     let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
-    for (fam, first) in [("bebas", "bebas"), ("marca", "marca")] {
+    for (fam, first) in [("bebas", "bebas")] {
         let mut v = vec![first.to_string()];
         v.extend(fallback.iter().filter(|x| x.as_str() != first).cloned());
         fonts.families.insert(egui::FontFamily::Name(fam.into()), v);
@@ -679,15 +734,15 @@ pub fn style(ctx: &egui::Context) {
     v.faint_bg_color = BG2;
     v.override_text_color = None;
     v.hyperlink_color = LIL;
-    v.selection.bg_fill = Color32::from_rgb(0x5e, 0x3c, 0x78);
+    v.selection.bg_fill = Color32::from_rgb(0x44, 0x44, 0x44);
     v.selection.stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
     v.window_stroke = egui::Stroke::new(1.0_f32, LINE);
     let r = egui::CornerRadius::same(1);
     for (w, fill, stroke) in [
         (&mut v.widgets.noninteractive, BG, LINE),
         (&mut v.widgets.inactive, BG2, LINE),
-        (&mut v.widgets.hovered, Color32::from_rgb(0x22, 0x1d, 0x27), LIL),
-        (&mut v.widgets.active, Color32::from_rgb(0x30, 0x26, 0x38), LIL),
+        (&mut v.widgets.hovered, Color32::from_rgb(0x22, 0x22, 0x22), LIL),
+        (&mut v.widgets.active, Color32::from_rgb(0x30, 0x30, 0x30), LIL),
         (&mut v.widgets.open, BG2, LIL),
     ] {
         w.corner_radius = r;
@@ -708,47 +763,77 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
-/// Grão de filme por cima de toda a janela (bem leve), como o resto do app.
-fn grain(ctx: &egui::Context) {
-    let id = egui::Id::new("grao-tex");
-    let tex: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(id));
-    let tex = tex.unwrap_or_else(|| {
-        let n = 192usize;
-        let mut px = vec![0u8; n * n * 4];
-        let mut s = 0x9e3779b97f4a7c15u64;
-        for p in px.chunks_mut(4) {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let v = (s >> 56) as u8;
-            p.copy_from_slice(&[v, v, v, 255]);
-        }
-        let t = ctx.load_texture("grao", egui::ColorImage::from_rgba_unmultiplied([n, n], &px), egui::TextureOptions::NEAREST_REPEAT);
-        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
-        t
-    });
-    let screen = ctx.content_rect();
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("grao")));
-    // a textura repete; muda de lugar a cada quadro para "ferver" de leve
-    let t = ctx.input(|i| i.time) as f32;
-    let off = egui::vec2((t * 37.0).fract(), (t * 53.0).fract());
-    let uv = egui::Rect::from_min_size(off.to_pos2(), egui::vec2(screen.width() / 192.0, screen.height() / 192.0));
-    p.image(tex.id(), screen, uv, Color32::from_white_alpha(9));
-}
 
-/// Logo pichado: NOISQUETA torto em marcador, com sombra lilás.
-fn logo(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 58.0), egui::Sense::hover());
-    let p = ui.painter();
-    let ang = -0.045;
-    let pos = rect.left_top() + egui::vec2(4.0, 10.0);
-    for (d, c) in [(egui::vec2(3.0, 3.0), Color32::from_rgb(0x4a, 0x2e, 0x5c)), (egui::vec2(0.0, 0.0), INK)] {
-        let g = p.layout_no_wrap("NOISQUETA".into(), marca(36.0), c);
-        p.add(egui::epaint::TextShape::new(pos + d, g, c).with_angle(ang));
+/// Escudo do NQT (assets/escudo.png) com as cores invertidas: traço branco
+/// no preto, como num app escuro. Recortado no próprio desenho.
+fn shield(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("escudo-tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
     }
-    p.text(rect.right_bottom() - egui::vec2(4.0, 2.0), egui::Align2::RIGHT_BOTTOM, "do underground, pro underground", egui::FontId::monospace(10.0), DIM);
+    let tex = image::load_from_memory(include_bytes!("../assets/escudo.png")).ok().map(|img| {
+        let img = img.to_rgba8();
+        let (w, h) = img.dimensions();
+        let dark = |p: &image::Rgba<u8>| p[3] > 128 && (p[0] as u32 + p[1] as u32 + p[2] as u32) < 384;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for (x, y, p) in img.enumerate_pixels() {
+            if dark(p) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        if x1 <= x0 || y1 <= y0 {
+            (x0, y0, x1, y1) = (0, 0, w - 1, h - 1);
+        }
+        let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+        let mut px = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = img.get_pixel(x, y);
+                // invertido; o fundo branco vira transparente fora do desenho
+                let l = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
+                let a = if p[3] < 10 { 0 } else { 255 };
+                px.extend_from_slice(&[255 - p[0], 255 - p[1], 255 - p[2], if l > 250 { a.min(255) } else { a }]);
+            }
+        }
+        ctx.load_texture("escudo", egui::ColorImage::from_rgba_unmultiplied([cw as usize, ch as usize], &px), egui::TextureOptions::LINEAR)
+    });
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
 }
 
+/// Faixa xadrez das mangas da camisa, como divisor.
+fn checker(ui: &mut egui::Ui, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let p = ui.painter();
+    let n = (rect.width() / h).ceil() as i32;
+    for i in 0..n {
+        if i % 2 == 0 {
+            let x = rect.left() + i as f32 * h;
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(h.min(rect.right() - x), h)), 0.0, INK);
+        }
+    }
+}
+
+/// Cabeçalho: escudo + NOISQUETA.
+fn logo(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        if let Some(t) = shield(ui.ctx()) {
+            let s = t.size_vec2();
+            let h = 54.0;
+            ui.add(egui::Image::new((t.id(), egui::vec2(h * s.x / s.y, h))));
+        }
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new("NOISQUETA").font(bebas(34.0)).color(INK));
+            ui.label(RichText::new("VJ AUTOMÁTICO · NQT").font(egui::FontId::monospace(10.0)).color(DIM));
+        });
+    });
+    ui.add_space(4.0);
+    checker(ui, 6.0);
+}
 fn meter(ui: &mut egui::Ui, label: &str, v: f32, color: Color32) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).strong());
@@ -774,12 +859,12 @@ fn color_edit(ui: &mut egui::Ui, hex: &mut String, changed: &mut bool) -> Color3
 }
 
 pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
-    grain(ctx);
     if *u.show_map {
         flx_window(ctx, u);
     }
     if u.show_panel {
-        egui::SidePanel::right("painel").exact_width(380.0).resizable(false).show(ctx, |ui| {
+        let w = (ctx.content_rect().width() * 0.5).clamp(440.0, 760.0);
+        egui::SidePanel::right("painel").default_width(w).min_width(420.0).max_width(ctx.content_rect().width() * 0.7).resizable(true).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| panel(ui, u));
         });
     }
@@ -812,9 +897,48 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
 }
 
 /// Seção recolhível do painel (o egui lembra aberta/fechada durante a sessão).
+/// Abas do painel: cada seção mora numa aba (o resto some, nada fica esmagado).
+const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "Sistema"];
+
+fn tab_of(title: &str) -> usize {
+    match title {
+        "Tema" | "Estilo do set" | "Transições" => 0,
+        "Câmeras do set" | "Mídias" => 1,
+        "Playlist do set" => 2,
+        "Efeitos dos pads" | "DDJ-FLX4" => 3,
+        "Cores e níveis" | "Efeitos" | "Sensibilidade" | "Build-up e drop (detectados no áudio)" => 4,
+        _ => 5,
+    }
+}
+
+fn cur_tab(ctx: &egui::Context) -> usize {
+    ctx.data(|d| d.get_temp(egui::Id::new("aba"))).unwrap_or(0)
+}
+
+fn tab_bar(ui: &mut egui::Ui) {
+    let cur = cur_tab(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, t) in TABS.iter().enumerate() {
+            let on = i == cur;
+            let b = egui::Button::new(RichText::new(t.to_uppercase()).font(bebas(19.0)).color(if on { Color32::BLACK } else { INK }))
+                .fill(if on { INK } else { BG2 })
+                .min_size(egui::vec2(0.0, 30.0));
+            if ui.add(b).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("aba"), i));
+            }
+        }
+    });
+    ui.add_space(2.0);
+}
+
 fn section(ui: &mut egui::Ui, title: &str, open: bool, f: impl FnOnce(&mut egui::Ui)) {
+    if tab_of(title) != cur_tab(ui.ctx()) {
+        return;
+    }
+    let _ = open;
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(RichText::new(title.to_uppercase()).font(bebas(21.0)).color(INK)).id_salt(title).default_open(open).show(ui, f);
+    egui::CollapsingHeader::new(RichText::new(title.to_uppercase()).font(bebas(21.0)).color(INK)).id_salt(title).default_open(true).show(ui, f);
 }
 
 /// Presets do tema atual: escolher, aplicar, salvar com nome, apagar, exportar/importar.
@@ -940,8 +1064,10 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.add_space(4.0);
     rec_section(ui, u);
     live_controls(ui, u);
+    ui.add_space(6.0);
+    tab_bar(ui);
+    fx_section(ui, u);
     cams_section(ui, u);
-    style_section(ui, u);
     set_section(ui, u);
 
     // ---------- tema ----------
@@ -1020,6 +1146,8 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
         }
         ui.label(RichText::new(&u.tr_info).small().color(DIM));
     });
+
+    style_section(ui, u);
 
     // ---------- áudio ----------
     section(ui, "Fonte de áudio", true, |ui| {
