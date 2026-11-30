@@ -1,0 +1,56 @@
+PULSO — visuais reativos para sets de DJ
+=========================================
+
+Grave, médio, agudo e caixa comandando cor, forma e movimento. Funciona com a
+Pioneer DDJ-FLX4, o Ableton Link do Rekordbox, saída para projetor e gravação.
+
+PRECISA
+- Windows 10 ou 11, 64 bits, com placa de vídeo que rode DirectX 12
+  (qualquer NVIDIA/AMD/Intel dos últimos anos). Com NVIDIA a gravação usa o
+  NVENC e quase não pesa.
+- Nada para instalar: é só extrair esta pasta inteira e abrir o Pulso.exe.
+  (O ffmpeg.exe e o ffprobe.exe aqui dentro são para vídeo, webcam e gravação;
+  deixe-os ao lado do Pulso.exe.)
+
+PRIMEIRA VEZ
+1. Extraia o zip numa pasta qualquer (não rode de dentro do zip).
+2. Abra o Pulso.exe. O Windows pode mostrar "O Windows protegeu o computador",
+   porque o programa não é assinado: clique em "Mais informações" e
+   "Executar assim mesmo".
+3. Se o Windows perguntar sobre o firewall, libere para REDE PRIVADA
+   (é o Ableton Link, para sincronizar com o Rekordbox).
+
+ÁUDIO
+- A fonte de áudio começa em "Automático": o Pulso acha sozinho a saída do
+  Windows onde o Rekordbox está tocando. Sem o Rekordbox, usa a saída que
+  estiver com som (Spotify, YouTube, qualquer coisa serve para testar).
+- Com o Rekordbox + controladora: ligue em Preferências > Áudio o
+  "PC MASTER OUT" (saindo no alto-falante/fone do PC). Se o painel avisar
+  "Rekordbox aberto, mas sem saída no Windows", é isso que falta.
+- A linha "sinal X%" tem que se mexer com a música.
+
+PROJETOR / TV
+- Ligue no HDMI e deixe o Windows em "Estender" (tecla Windows + P).
+  A tela cheia vai sozinha para o projetor; o painel fica no notebook.
+
+ATALHOS
+  1-4            temas (Shift = corte seco)
+  setas / espaço mídia anterior / próxima
+  W              webcam
+  K              caleidoscópio
+  F / Esc        tela cheia no projetor / sair dela
+  H              esconder o painel
+
+GRAVAÇÃO
+- Botão REC no topo do painel. Grava o visual + o som em Vídeos\Pulso (.mp4).
+
+DEU PROBLEMA?
+- Mande o arquivo de log: aperte Windows + R, cole
+      %APPDATA%\Pulso
+  e envie o pulso.log (é a última vez que o programa abriu; a anterior fica
+  em pulso.anterior.log). As configurações ficam no config.json da mesma pasta;
+  apagar ele volta tudo ao padrão.
+
+LICENÇAS
+- O Pulso usa o Ableton Link (GPL-2.0) e vem com o ffmpeg (GPL; licença em
+  ffmpeg-LICENSE.txt).

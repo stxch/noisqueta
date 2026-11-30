@@ -30,8 +30,42 @@ fn attach_console() {
     }
 }
 
+/// Log no terminal e em `%APPDATA%\Pulso\pulso.log` (recriado a cada abertura;
+/// o anterior vira `pulso.anterior.log`), para quem testa mandar de volta.
+struct LogTee(Option<std::fs::File>);
+
+impl LogTee {
+    fn open() -> Self {
+        let dir = pulso_core::Params::config_path().parent().map(|d| d.to_path_buf());
+        let f = dir.and_then(|d| {
+            let _ = std::fs::create_dir_all(&d);
+            let p = d.join("pulso.log");
+            let _ = std::fs::rename(&p, d.join("pulso.anterior.log"));
+            std::fs::File::create(p).ok()
+        });
+        Self(f)
+    }
+}
+
+impl std::io::Write for LogTee {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(b);
+        if let Some(f) = &mut self.0 {
+            let _ = f.write_all(b);
+        }
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(f) = &mut self.0 {
+            let _ = f.flush();
+        }
+        Ok(())
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"))
+        .target(env_logger::Target::Pipe(Box::new(LogTee::open())))
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // modos de linha de comando: no release (app de janela) liga ao console de quem chamou
