@@ -25,6 +25,7 @@ const THEME_HEAD: &str = include_str!("shaders/theme_head.wgsl");
 const OUT: &str = include_str!("shaders/out.wgsl");
 const BLIT: &str = include_str!("shaders/blit.wgsl");
 const TRANSITION: &str = include_str!("shaders/transition.wgsl");
+const CAM_LIB: &str = include_str!("shaders/cam_lib.wgsl");
 
 /// Código WGSL de cada tema (fonte procedural + efeito).
 pub fn theme_source(t: ThemeId) -> Option<&'static str> {
@@ -34,12 +35,18 @@ pub fn theme_source(t: ThemeId) -> Option<&'static str> {
         ThemeId::Analog => Some(include_str!("shaders/analog.wgsl")),
         ThemeId::Psy => Some(include_str!("shaders/psy.wgsl")),
         ThemeId::Noite => Some(include_str!("shaders/noite.wgsl")),
+        ThemeId::Esfera => Some(include_str!("shaders/esfera.wgsl")),
+        ThemeId::Recorte => Some(include_str!("shaders/recorte.wgsl")),
+        ThemeId::Vhs => Some(include_str!("shaders/vhs.wgsl")),
+        ThemeId::Cyber => Some(include_str!("shaders/cyber.wgsl")),
+        ThemeId::Found => Some(include_str!("shaders/found.wgsl")),
     }
 }
 
 /// Monta o shader completo de um tema: comum + cabeçalho + tema.
 pub fn theme_module_source(t: ThemeId) -> Option<String> {
-    theme_source(t).map(|s| format!("{COMMON}\n{THEME_HEAD}\n{s}"))
+    let cam = if t.is_camera() { CAM_LIB } else { "" };
+    theme_source(t).map(|s| format!("{COMMON}\n{THEME_HEAD}\n{cam}\n{s}"))
 }
 
 pub fn out_module_source() -> String {

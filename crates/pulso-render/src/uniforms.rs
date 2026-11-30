@@ -30,6 +30,11 @@ pub struct ThemeUniforms {
     pub cb: [f32; 4],
     pub cm: [f32; 4],
     pub ch: [f32; 4],
+    /// Extras da família Câmera: tensão do build-up, segundos desde o drop,
+    /// segundos desde o último corte de câmera, relógio (segundos do dia).
+    pub ext: [f32; 4],
+    /// Data para os carimbos: ano (2 dígitos), mês, dia; índice da câmera.
+    pub ext2: [f32; 4],
 }
 
 #[repr(C)]
@@ -111,5 +116,5 @@ pub struct TrUniforms {
 }
 
 const _: () = assert!(std::mem::size_of::<TrUniforms>() == 80);
-const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 144);
+const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 176);
 const _: () = assert!(std::mem::size_of::<OutUniforms>() == 128);

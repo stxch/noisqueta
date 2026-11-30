@@ -9,6 +9,11 @@ pub enum ThemeId {
     Analog,
     Psy,
     Noite,
+    Esfera,
+    Recorte,
+    Vhs,
+    Cyber,
+    Found,
 }
 
 impl ThemeId {
@@ -19,18 +24,39 @@ impl ThemeId {
             ThemeId::Analog => "analog",
             ThemeId::Psy => "psy",
             ThemeId::Noite => "noite",
+            ThemeId::Esfera => "esfera",
+            ThemeId::Recorte => "recorte",
+            ThemeId::Vhs => "vhs",
+            ThemeId::Cyber => "cyber",
+            ThemeId::Found => "found",
         }
     }
     pub fn from_key(k: &str) -> Option<Self> {
         ORDER.iter().copied().find(|t| t.key() == k)
+    }
+    /// Família Câmera: processa a imagem real do set (webcam, celular, vídeo).
+    pub fn is_camera(self) -> bool {
+        matches!(self, ThemeId::Noite | ThemeId::Esfera | ThemeId::Recorte | ThemeId::Vhs | ThemeId::Cyber | ThemeId::Found)
     }
     pub fn def(self) -> &'static ThemeDef {
         &THEMES[self as usize]
     }
 }
 
-/// Ordem das teclas 1–5 (os 4 primeiros vêm do index.html).
-pub const ORDER: [ThemeId; 5] = [ThemeId::Xerox, ThemeId::Simas, ThemeId::Analog, ThemeId::Psy, ThemeId::Noite];
+/// Ordem das teclas 1–9 e 0 (os 4 primeiros vêm do index.html; do 5 em diante,
+/// a família Câmera).
+pub const ORDER: [ThemeId; 10] = [
+    ThemeId::Xerox,
+    ThemeId::Simas,
+    ThemeId::Analog,
+    ThemeId::Psy,
+    ThemeId::Noite,
+    ThemeId::Esfera,
+    ThemeId::Recorte,
+    ThemeId::Vhs,
+    ThemeId::Cyber,
+    ThemeId::Found,
+];
 
 pub struct ThemeDef {
     pub id: ThemeId,
@@ -46,7 +72,7 @@ fn tp(cb: &str, cm: &str, ch: &str, zoom: f32, warp: f32, rgb: f32, glitch: f32,
     ThemeParams { c_b: cb.into(), c_m: cm.into(), c_h: ch.into(), zoom, warp, rgb, glitch, solar, mix, trail, spin, flash, kal, grain, contrast }
 }
 
-pub static THEMES: [ThemeDef; 5] = [
+pub static THEMES: [ThemeDef; 10] = [
     ThemeDef {
         id: ThemeId::Xerox,
         name: "Xerox",
@@ -86,6 +112,46 @@ pub static THEMES: [ThemeDef; 5] = [
         extra: "Tamanho do grão",
         desc: "Câmera de visão noturna sobre a imagem real do set: duotone lilás no preto esverdeado, grão de sensor pesado e luzes estourando, sem distorcer a cena. Grave e kick: a exposição abre e o brilho espalha. Médio: o ponto de corte do preto. Agudo: o grão ferve. Caixa: perda de sinal curta. Melhor com a webcam ou um vídeo do set como mídia.",
         d: || tp("#0a120c", "#6e4f7a", "#ecc8f2", 0.8, 0.5, 0.8, 0.35, 0.3, 1.0, 0.35, 0.0, 0.06, 0.0, 0.1, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Esfera,
+        name: "Espelho 360",
+        genres: "drops pesados: dubstep, 140, DnB, hard techno",
+        extra: "Planeta sempre",
+        desc: "Lente convexa de câmera 360. No groove é uma bolha suave com o centro intacto, para o DJ e a controladora continuarem legíveis; o build-up vai fechando a imagem e no drop o planeta abre inteiro por uns 2 segundos e volta. Médio gira o planeta.",
+        d: || tp("#08100a", "#5e4a70", "#e6c8f0", 0.8, 0.6, 0.6, 0.3, 0.15, 0.85, 0.25, 0.0, 0.05, 0.0, 0.08, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Recorte,
+        name: "Recorte",
+        genres: "minimal, rominimal, breakdowns",
+        extra: "Borda macia",
+        desc: "Limiar duro: só as luzes do set sobram como manchas lilás no preto esverdeado. O grave abre o corte e mostra mais da cena no kick, o agudo espalha pontinhos, o breakdown fecha quase tudo e o drop abre de uma vez.",
+        d: || tp("#071009", "#8a6b98", "#ecd2f4", 0.8, 0.6, 0.7, 0.3, 0.2, 1.0, 0.3, 0.0, 0.04, 0.0, 0.0, 0.1),
+    },
+    ThemeDef {
+        id: ThemeId::Vhs,
+        name: "VHS",
+        genres: "jungle, UK garage, grime, breakbeat",
+        extra: "Fita gasta",
+        desc: "Fita de filmadora: cor lavada com o croma vazando, linhas de tracking passando, chiado no rodapé e o carimbo PLAY com hora e data. O kick dá um tranco no tracking e a caixa um salto vertical curto.",
+        d: || tp("#0c0a10", "#6a5878", "#e8dcef", 0.8, 0.5, 0.7, 0.45, 0.4, 0.35, 0.2, 0.0, 0.04, 0.0, 0.05, 0.1),
+    },
+    ThemeDef {
+        id: ThemeId::Cyber,
+        name: "Cybershot",
+        genres: "funk, baile, grime, festa",
+        extra: "Compressão JPEG",
+        desc: "Câmera digital compacta dos anos 2000 com flash na cara: centro estourado, fundo afundando no preto, blocos de JPEG no escuro, ruído colorido e a data laranja no canto. O kick dispara o flash (o limitador de segurança segura a frequência).",
+        d: || tp("#0a0a0d", "#5a4a68", "#f2e6f4", 0.7, 0.5, 0.6, 0.3, 0.35, 0.2, 0.15, 0.0, 0.05, 0.0, 0.0, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Found,
+        name: "Found Footage",
+        genres: "techno sombrio, hard techno, after",
+        extra: "Tremida",
+        desc: "Câmera na mão de alguém no meio da pista: tremida que cresce com a tensão, obturador rolando, foco que respira, REC piscando e tempo de gravação. A caixa congela um quadro por um instante.",
+        d: || tp("#060807", "#4e5a52", "#dfe8e2", 0.7, 0.5, 0.6, 0.4, 0.3, 0.5, 0.15, 0.0, 0.03, 0.0, 0.0, 0.15),
     },
 ];
 

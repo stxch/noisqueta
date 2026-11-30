@@ -9,6 +9,10 @@ struct U {
   zoom: f32, warp: f32, rgb: f32, glitch: f32,
   solar: f32, mix: f32, trail: f32, kal: f32,
   cb: vec4f, cm: vec4f, ch: vec4f,
+  // tensão, segundos desde o drop, segundos desde o corte de câmera, relógio
+  ext: vec4f,
+  // data (ano, mês, dia) e índice da câmera
+  ext2: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: U;

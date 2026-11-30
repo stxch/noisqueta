@@ -20,6 +20,8 @@ pub struct Snap {
     pub hue: f32,
     pub rot: f32,
     pub frames: u32,
+    /// Segundos desde o drop (temas de câmera; 1e4 = nenhum).
+    pub drop_age: f32,
     pub out: String,
     /// Transição: tema antigo, modo 0–8 e progresso linear 0..1.
     pub from: Option<ThemeId>,
@@ -71,6 +73,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
         hue: 0.0,
         rot: 0.0,
         frames: 30,
+        drop_age: 1.0e4,
         out: "snapshots/snapshot.png".into(),
         from: None,
         mode: 0,
@@ -104,6 +107,8 @@ pub fn parse(args: &[String]) -> Result<Snap> {
             "--hue" => s.hue = f(v()?)?,
             "--rot" => s.rot = f(v()?)?,
             "--frames" => s.frames = v()?.parse()?,
+            "--tens" => s.sig.tension = f(v()?)?,
+            "--drop" => s.drop_age = f(v()?)?,
             "--out" => s.out = v()?,
             "--from" => {
                 let x = v()?;
@@ -189,7 +194,10 @@ pub fn run(args: &[String]) -> Result<()> {
             }),
         }
     });
-    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false, 0.0), ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };
+    let mut tu = vis.theme_uniforms(&s.sig, &p, false, 0.0);
+    tu.ext = [s.sig.tension, s.drop_age, 1.0e4, 23.0 * 3600.0 + 41.0 * 60.0 + 7.0];
+    tu.ext2 = [26.0, 11.0, 30.0, 0.0];
+    let frame = Frame { theme: s.theme, tu, ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
     let t0 = std::time::Instant::now();
     for _ in 0..s.frames.max(1) {

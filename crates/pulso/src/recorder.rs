@@ -69,6 +69,12 @@ fn no_window(c: &mut Command) -> &mut Command {
 
 /// Hora local para o nome do arquivo ("2026-11-29_23h10").
 pub fn stamp() -> String {
+    let t = local_time();
+    format!("{:04}-{:02}-{:02}_{:02}h{:02}m{:02}", t[0], t[1], t[2], t[3], t[4], t[5])
+}
+
+/// Hora local: ano, mês, dia, hora, minuto, segundo, milissegundo.
+pub fn local_time() -> [u16; 7] {
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -90,11 +96,12 @@ pub fn stamp() -> String {
         let mut t = SystemTime::default();
         // SAFETY: a função só preenche a struct apontada
         unsafe { GetLocalTime(&mut t) };
-        format!("{:04}-{:02}-{:02}_{:02}h{:02}m{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
+        [t.year, t.month, t.day, t.hour, t.minute, t.second, t.ms]
     }
     #[cfg(not(windows))]
     {
-        format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+        let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        [1970, 1, 1, (s / 3600 % 24) as u16, (s / 60 % 60) as u16, (s % 60) as u16, 0]
     }
 }
 

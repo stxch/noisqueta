@@ -35,8 +35,8 @@ pub fn pairs(a: ThemeId, b: ThemeId) -> &'static [u8] {
         (Analog, Psy) => &[5, 7],
         (Psy, Analog) => &[3, 8],
         // Visão Noturna: grão, fita e TV de tubo, transições de câmera
-        (Noite, _) => &[1, 6, 3],
-        (_, Noite) => &[1, 3, 6],
+        // família Câmera: grão, fita e TV de tubo
+        (a, b) if a.is_camera() || b.is_camera() => &[1, 3, 6],
         _ => &[0, 1, 3, 5],
     }
 }

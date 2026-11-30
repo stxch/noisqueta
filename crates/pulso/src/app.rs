@@ -236,6 +236,10 @@ pub struct App {
     t0: Instant,
     /// Início do último quadro (para o limite de fps).
     last_frame: Instant,
+    /// Último drop detectado e último corte de câmera (temas da família Câmera).
+    drop_at: Option<Instant>,
+    cam_cut_at: Option<Instant>,
+    cam_index: u32,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -331,6 +335,9 @@ impl App {
             hold: false,
             t0: Instant::now(),
             last_frame: Instant::now(),
+            drop_at: None,
+            cam_cut_at: None,
+            cam_index: 0,
         }
     }
 
@@ -710,6 +717,7 @@ impl App {
             self.ctl.beat_boost = 1.0;
             self.sig.beat = 1.0;
             log::info!("drop detectado ({})", self.sig.drops);
+            self.drop_at = Some(Instant::now());
             if d.theme_on_drop && !self.xf.active && !self.hold {
                 let next = next_theme(self.p.theme_id(), 1);
                 let saved = std::mem::replace(&mut self.p.tr_mode, "0".into()); // queima de flash
@@ -954,6 +962,11 @@ impl App {
             KeyCode::Digit3 => Some(2),
             KeyCode::Digit4 => Some(3),
             KeyCode::Digit5 => Some(4),
+            KeyCode::Digit6 => Some(5),
+            KeyCode::Digit7 => Some(6),
+            KeyCode::Digit8 => Some(7),
+            KeyCode::Digit9 => Some(8),
+            KeyCode::Digit0 => Some(9),
             _ => None,
         };
         if let Some(i) = digit {
@@ -1145,7 +1158,17 @@ impl App {
         }
         ou.black = ou.black.max(self.blackout);
         let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true };
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, mirror, tb), ou, tr, safety };
+        let mut tu = self.vis.theme_uniforms(&self.sig, tp, mirror, tb);
+        let lt = recorder::local_time();
+        let since = |i: Option<Instant>| i.map(|x| x.elapsed().as_secs_f32()).unwrap_or(1.0e4);
+        tu.ext = [
+            self.sig.tension,
+            since(self.drop_at),
+            since(self.cam_cut_at),
+            lt[3] as f32 * 3600.0 + lt[4] as f32 * 60.0 + lt[5] as f32 + lt[6] as f32 / 1000.0,
+        ];
+        tu.ext2 = [(lt[0] % 100) as f32, lt[1] as f32, lt[2] as f32, self.cam_index as f32];
+        let frame = Frame { theme, tu, ou, tr, safety };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
