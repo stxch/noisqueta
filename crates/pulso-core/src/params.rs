@@ -281,7 +281,18 @@ impl Params {
 
     pub fn config_path() -> PathBuf {
         let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("Pulso").join("config.json")
+        let path = base.join(crate::APP_NAME).join("config.json");
+        // o app se chamava Pulso: leva a config antiga na primeira abertura
+        if !path.exists() {
+            let old = base.join("Pulso").join("config.json");
+            if old.exists() {
+                if let Some(d) = path.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::copy(&old, &path);
+            }
+        }
+        path
     }
 
     pub fn load() -> Self {

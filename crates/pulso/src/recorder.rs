@@ -100,7 +100,7 @@ pub fn stamp() -> String {
 
 pub fn default_folder() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join("Videos").join("Pulso")
+    home.join("Videos").join(pulso_core::APP_NAME)
 }
 
 fn bitrate_mbps(w: u32, h: u32, fps: u32, codec: Codec) -> f32 {
@@ -110,31 +110,72 @@ fn bitrate_mbps(w: u32, h: u32, fps: u32, codec: Codec) -> f32 {
     if codec == Codec::Hevc { base * 0.7 } else { base }
 }
 
-fn encoder_args(o: &RecOptions, nvenc: bool) -> Vec<String> {
+/// Codificador de vídeo, na ordem em que é tentado: placa NVIDIA, vídeo
+/// integrado Intel (QuickSync), AMD (AMF) e, por último, o processador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enc {
+    Nvenc,
+    Qsv,
+    Amf,
+    Cpu,
+}
+
+impl Enc {
+    const ORDER: [Enc; 4] = [Enc::Nvenc, Enc::Qsv, Enc::Amf, Enc::Cpu];
+
+    fn label(self, codec: Codec) -> &'static str {
+        let h = codec == Codec::Hevc;
+        match self {
+            Enc::Nvenc => if h { "HEVC (NVENC)" } else { "H.264 (NVENC)" },
+            Enc::Qsv => if h { "HEVC (Intel QuickSync)" } else { "H.264 (Intel QuickSync)" },
+            Enc::Amf => if h { "HEVC (AMD AMF)" } else { "H.264 (AMD AMF)" },
+            Enc::Cpu => if h { "HEVC (x265, processador)" } else { "H.264 (x264, processador)" },
+        }
+    }
+}
+
+fn encoder_args(o: &RecOptions, enc: Enc) -> Vec<String> {
     let br = bitrate_mbps(o.w, o.h, o.fps, o.codec);
     let s = |x: &str| x.to_string();
+    let h = o.codec == Codec::Hevc;
+    let rate = |a: &mut Vec<String>| a.extend([s("-b:v"), format!("{br:.0}M"), s("-maxrate"), format!("{:.0}M", br * 1.6), s("-bufsize"), format!("{:.0}M", br * 2.0)]);
     let mut a: Vec<String> = vec![];
-    if nvenc {
-        a.extend([s("-c:v"), s(if o.codec == Codec::Hevc { "hevc_nvenc" } else { "h264_nvenc" })]);
-        a.extend(["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-spatial-aq", "1"].map(s));
-        a.extend([s("-b:v"), format!("{br:.0}M"), s("-maxrate"), format!("{:.0}M", br * 1.6), s("-bufsize"), format!("{:.0}M", br * 2.0)]);
-        a.extend([s("-g"), (o.fps * 2).to_string(), s("-bf"), s("2")]);
-    } else {
-        a.extend([s("-c:v"), s(if o.codec == Codec::Hevc { "libx265" } else { "libx264" })]);
-        a.extend(["-preset", "veryfast", "-crf", "20"].map(s));
+    match enc {
+        Enc::Nvenc => {
+            a.extend([s("-c:v"), s(if h { "hevc_nvenc" } else { "h264_nvenc" })]);
+            a.extend(["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-spatial-aq", "1"].map(s));
+            rate(&mut a);
+            a.extend([s("-g"), (o.fps * 2).to_string(), s("-bf"), s("2")]);
+        }
+        Enc::Qsv => {
+            a.extend([s("-c:v"), s(if h { "hevc_qsv" } else { "h264_qsv" })]);
+            a.extend(["-preset", "medium"].map(s));
+            rate(&mut a);
+            a.extend([s("-g"), (o.fps * 2).to_string()]);
+        }
+        Enc::Amf => {
+            a.extend([s("-c:v"), s(if h { "hevc_amf" } else { "h264_amf" })]);
+            a.extend(["-quality", "balanced", "-rc", "vbr_peak"].map(s));
+            rate(&mut a);
+            a.extend([s("-g"), (o.fps * 2).to_string()]);
+        }
+        Enc::Cpu => {
+            a.extend([s("-c:v"), s(if h { "libx265" } else { "libx264" })]);
+            a.extend(["-preset", "veryfast", "-crf", "20"].map(s));
+        }
     }
     a.extend(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"].map(s));
     a
 }
 
-fn spawn_ffmpeg(o: &RecOptions, nvenc: bool, out: &Path, log: &Path) -> Result<Child> {
+fn spawn_ffmpeg(o: &RecOptions, enc: Enc, out: &Path, log: &Path) -> Result<Child> {
     let ff = pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado (winget install Gyan.FFmpeg)"))?;
     let errlog = std::fs::File::create(log).context("criar log do ffmpeg")?;
     let mut c = Command::new(ff);
     no_window(&mut c);
     c.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-s"]);
     c.arg(format!("{}x{}", o.w, o.h)).args(["-framerate", &o.fps.to_string(), "-i", "-"]);
-    c.args(encoder_args(o, nvenc));
+    c.args(encoder_args(o, enc));
     c.args(["-f", "matroska"]).arg(out);
     Ok(c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::from(errlog)).spawn()?)
 }
@@ -161,20 +202,38 @@ fn partial(base: &Path, ext: &str) -> PathBuf {
 impl Recorder {
     pub fn start(opts: RecOptions, tap: TapShared) -> Result<Self> {
         std::fs::create_dir_all(&opts.folder).with_context(|| format!("criar {}", opts.folder.display()))?;
-        let base = opts.folder.join(format!("pulso-{}", stamp()));
+        let base = opts.folder.join(format!("noisqueta-{}", stamp()));
         let mkv = partial(&base, "mkv");
         let wav = partial(&base, "wav");
         let log = partial(&base, "log");
         let frame_size = (opts.w * opts.h * 3 / 2) as usize;
 
-        // NVENC primeiro; se o ffmpeg morrer logo de cara, cai para x264
-        let mut child = spawn_ffmpeg(&opts, true, &mkv, &log)?;
-        let mut encoder = if opts.codec == Codec::Hevc { "HEVC (NVENC)" } else { "H.264 (NVENC)" };
-        std::thread::sleep(Duration::from_millis(300));
-        if let Ok(Some(_)) = child.try_wait() {
-            log::warn!("NVENC indisponível; gravando com x264 (mais pesado para o processador)");
-            child = spawn_ffmpeg(&opts, false, &mkv, &log)?;
-            encoder = if opts.codec == Codec::Hevc { "HEVC (x265, processador)" } else { "H.264 (x264, processador)" };
+        // tenta os codificadores das placas; o que não existe faz o ffmpeg
+        // morrer logo de cara, e passa para o próximo (por último, o processador)
+        let force = std::env::var("NOISQUETA_ENCODER").ok();
+        let mut chosen = None;
+        for enc in Enc::ORDER {
+            if force.as_deref().is_some_and(|f| !format!("{enc:?}").eq_ignore_ascii_case(f)) {
+                continue;
+            }
+            let mut child = spawn_ffmpeg(&opts, enc, &mkv, &log)?;
+            if enc != Enc::Cpu {
+                std::thread::sleep(Duration::from_millis(300));
+                if let Ok(Some(_)) = child.try_wait() {
+                    log::warn!("{} indisponível; tentando o próximo", enc.label(opts.codec));
+                    continue;
+                }
+            }
+            chosen = Some((child, enc));
+            break;
+        }
+        let (mut child, enc) = match chosen {
+            Some(c) => c,
+            None => (spawn_ffmpeg(&opts, Enc::Cpu, &mkv, &log)?, Enc::Cpu),
+        };
+        let encoder = enc.label(opts.codec);
+        if enc == Enc::Cpu {
+            log::warn!("gravando pelo processador (mais pesado; pode competir com o Rekordbox)");
         }
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("ffmpeg sem stdin"))?;
 

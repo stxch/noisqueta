@@ -39,8 +39,8 @@ impl LogTee {
         let dir = pulso_core::Params::config_path().parent().map(|d| d.to_path_buf());
         let f = dir.and_then(|d| {
             let _ = std::fs::create_dir_all(&d);
-            let p = d.join("pulso.log");
-            let _ = std::fs::rename(&p, d.join("pulso.anterior.log"));
+            let p = d.join("noisqueta.log");
+            let _ = std::fs::rename(&p, d.join("noisqueta.anterior.log"));
             std::fs::File::create(p).ok()
         });
         Self(f)

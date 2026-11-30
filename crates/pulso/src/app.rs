@@ -343,13 +343,13 @@ impl App {
         let ctrl_w = Arc::new(
             el.create_window(
                 Window::default_attributes()
-                    .with_title("Pulso · controle")
+                    .with_title("NOISQUETA · controle")
                     .with_inner_size(winit::dpi::LogicalSize::new(1180.0, 760.0)),
             )?,
         );
         let out_w = Arc::new(
             el.create_window(
-                Window::default_attributes().with_title("Pulso · saída").with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0)),
+                Window::default_attributes().with_title("NOISQUETA · saída").with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0)),
             )?,
         );
         let mut instance = pulso_render::instance();
@@ -787,7 +787,7 @@ impl App {
         let data = pulso_midi::export_json(&self.ctl, self.p.xf_themes, &self.p.xf_a, &self.p.xf_b);
         let tx = self.media_tx.clone();
         std::thread::spawn(move || {
-            let f = rfd::FileDialog::new().set_file_name("pulso-ddj-flx4.json").add_filter("JSON", &["json"]).save_file();
+            let f = rfd::FileDialog::new().set_file_name("noisqueta-ddj-flx4.json").add_filter("JSON", &["json"]).save_file();
             if let Some(path) = f {
                 let msg = match std::fs::write(&path, data) {
                     Ok(()) => MediaMsg::Info(format!("Mapeamento exportado: {}", path.display())),
@@ -878,7 +878,7 @@ impl App {
                 let data = pulso_core::presets::export_json(&self.p);
                 let tx = self.media_tx.clone();
                 std::thread::spawn(move || {
-                    if let Some(path) = rfd::FileDialog::new().set_file_name("pulso-presets.json").add_filter("JSON", &["json"]).save_file() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("noisqueta-presets.json").add_filter("JSON", &["json"]).save_file() {
                         let _ = tx.send(match std::fs::write(&path, data) {
                             Ok(()) => MediaMsg::Info(format!("Presets exportados: {}", path.display())),
                             Err(e) => MediaMsg::Error(format!("Não consegui salvar: {e}")),

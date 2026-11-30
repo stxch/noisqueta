@@ -494,7 +494,7 @@ fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
 fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     let cur = u.p.theme_id();
     ui.add_space(6.0);
-    ui.heading(RichText::new("Pulso").size(24.0).strong());
+    ui.heading(RichText::new("NOISQUETA").size(24.0).strong());
     ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
     ui.add_space(4.0);
     rec_section(ui, u);

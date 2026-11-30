@@ -11,6 +11,10 @@ pub use params::{Params, ThemeParams};
 pub use signals::Signals;
 pub use themes::{ThemeDef, ThemeId, ORDER, THEMES};
 
+/// Nome do produto (pasta de config, gravações, janelas). O código interno
+/// continua `pulso-*`.
+pub const APP_NAME: &str = "NOISQUETA";
+
 /// Converte "#rrggbb" em RGB 0..1 (mesmo `hex()` do web). Cor inválida vira preto.
 pub fn hex_rgb(h: &str) -> [f32; 3] {
     let b = h.as_bytes();
