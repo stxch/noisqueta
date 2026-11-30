@@ -78,6 +78,8 @@ pub struct Ms {
     pub xf: f32,
     pub rate: f32,
     pub fx: BeatFx,
+    /// Cor viva enquanto um efeito toca (saturação e tinta do tema, 0..1).
+    pub vib: f32,
 }
 
 impl Default for Ms {
@@ -117,6 +119,7 @@ impl Default for Ms {
             xf: 0.5,
             rate: 1.0,
             fx: BeatFx { on: false, kind: 0, level: 0.6, rate: 2, a: 0.0, ch: "1&2" },
+            vib: 0.0,
         }
     }
 }
@@ -178,6 +181,8 @@ pub struct Controller {
     beat_env: f32,
     /// Relógio dos LFOs dos efeitos (flanger, phaser…).
     fx_t: f32,
+    /// Knob de filtro dos canais (-1..1), para o Color FX.
+    cfx_amt: f32,
 }
 
 impl Default for Controller {
@@ -209,6 +214,7 @@ impl Controller {
             pad_env: 0.0,
             beat_env: 0.0,
             fx_t: 0.0,
+            cfx_amt: 0.0,
         }
     }
 
@@ -310,7 +316,9 @@ impl Controller {
             "callR" if on => self.emit(Effect::MediaStep(1)),
             "tempo" => self.dk[d].tempo = val,
             "jog" => {
-                if !cc {
+                if cc && !self.fxmap.jog {
+                    // jog só no som (opção no painel)
+                } else if !cc {
                     if on || off {
                         self.dk[d].touch = on;
                     }
@@ -360,11 +368,15 @@ impl Controller {
                 }
             }
             "headMix" => ms.grain_b = val,
-            "fxSel" if on => {
-                // segue o seletor do Beat FX da controladora pela lista do DJ
+            // o FX SELECT não troca o efeito visual (fica no painel ou no MIC LEVEL)
+            "fxSel" if on => {}
+            "micLevel" => {
                 let n = self.fxmap.beat.len().max(1);
-                self.fxmap.beat_cur = (self.fxmap.beat_cur + if v.is_empty() { 1 } else { n - 1 }) % n;
-                self.last = LastMsg::FxSelect(self.fxmap.beat_cur as u8);
+                let i = ((val * (n - 1) as f32).round() as usize).min(n - 1);
+                if i != self.fxmap.beat_cur {
+                    self.fxmap.beat_cur = i;
+                    self.last = LastMsg::FxSelect(i as u8);
+                }
             }
             "beatL" if on => {
                 ms.fx.rate = (ms.fx.rate + 1).min(4);
@@ -444,7 +456,10 @@ impl Controller {
         let w = w0 + w1;
         let avg = |f: fn(&Deck) -> f32| if w > 0.001 { (f(&d0) * w0 + f(&d1) * w1) / w } else { 0.5 };
         let f = avg(|d| d.cfx) * 2.0 - 1.0;
-        let filt_t = if f.abs() < 0.06 { 0.0 } else { f };
+        let f = if f.abs() < 0.06 { 0.0 } else { f };
+        self.cfx_amt = f;
+        // o filtro clássico só quando o Color FX escolhido é Filter
+        let filt_t = if self.fxmap.color == pulso_core::fxmap::ColorFx::Filter { f } else { 0.0 };
         let k = 1.0 - (-dt / 0.08).exp();
         ms.filt += (filt_t - ms.filt) * k;
         // EQ de grave: cortar segura a tensão; soltar rápido explode
@@ -547,6 +562,19 @@ impl Controller {
         let (pad, pa) = (self.pad_snd, self.pad_env * k);
         let (bfx, ba) = (beat_fx, self.beat_env * k);
         let t = self.fx_t;
+        self.ms.vib = 0.0;
+        // Color FX no knob de filtro (Filter já foi aplicado como filtro clássico)
+        let cf = self.fxmap.color;
+        let ca = self.cfx_amt.abs() * k;
+        if cf != pulso_core::fxmap::ColorFx::Filter && ca > 0.02 {
+            if cf == pulso_core::fxmap::ColorFx::Pitch {
+                // pitch de dois lados: esquerda freia, direita acelera
+                self.ms.time_scale *= (1.0 + 0.7 * self.cfx_amt).max(0.2);
+                self.ms.vib = self.ms.vib.max(0.3 * ca);
+            } else {
+                apply_fx(&mut self.ms, cf.as_sound(), ca, beat_pos / 0.5, t, dt);
+            }
+        }
         if pa > 0.01 {
             apply_fx(&mut self.ms, pad, pa, beat_pos / 0.5, t, dt);
         }
@@ -605,7 +633,7 @@ mod tests {
     #[test]
     fn preset_tem_os_74_controles_do_web() {
         let p = Preset::flx4();
-        assert_eq!(p.ctls.len(), 74); // 31 por deck + 12 globais
+        assert_eq!(p.ctls.len(), 75); // 31 por deck + 12 globais do web + MIC LEVEL
         assert!(p.index("pad1_7").is_some() && p.index("smartCfx").is_some());
         assert_eq!(p.lookup((0x90, 0x0B)).map(|x| p.ctls[x.0].id.as_str()), Some("play0"));
         assert_eq!(p.lookup((0xB1, 0x0F)).map(|x| p.ctls[x.0].id.as_str()), Some("low1"));
@@ -646,6 +674,7 @@ mod tests {
     #[test]
     fn jog_gira_e_volta() {
         let mut c = Controller::new();
+        c.fxmap.jog = true;
         for _ in 0..10 {
             c.on_midi([0xB0, 0x22, 64 + 20]);
             run(&mut c, 1);
@@ -673,7 +702,10 @@ mod tests {
         c.on_midi([0x87, 0x10, 0]);
         run(&mut c, 6);
         assert!(c.ms.trail_b > 0.5, "cauda do echo {}", c.ms.trail_b);
-        c.on_midi([0x94, 0x63, 127]); // FX SELECT: Delay -> Echo
+        let antes = c.fxmap.beat_cur;
+        c.on_midi([0x94, 0x63, 127]); // FX SELECT não troca o efeito visual
+        assert_eq!(c.fxmap.beat_cur, antes);
+        c.fxmap.beat_cur = 1; // Echo (escolhido no painel)
         c.on_midi([0x94, 0x47, 127]); // FX ON
         run(&mut c, 30);
         assert_eq!(c.fxmap.beat[c.fxmap.beat_cur], pulso_core::fxmap::SoundFx::Echo);
@@ -731,66 +763,127 @@ mod tests {
 
 /// Soma o visual de um efeito sonoro aos efeitos globais. `a` 0..1 (envelope ×
 /// força), `ph` = posição em subdivisões (inteiro = uma repetição do efeito),
-/// `t` = relógio dos LFOs. Tudo leve: o efeito acompanha o som, não domina.
+/// `t` = relógio dos LFOs. O efeito acompanha o som sem destruir a imagem: o
+/// grosso é rastro, movimento e cor viva (`vib`), não deformação.
 fn apply_fx(ms: &mut Ms, fx: pulso_core::fxmap::SoundFx, a: f32, ph: f32, t: f32, dt: f32) {
     use pulso_core::fxmap::SoundFx::*;
+    use std::f32::consts::TAU;
     let a = a.min(1.5);
+    let a1 = a.min(1.0);
     // porta no ritmo, nunca acima de 8 Hz (o limitador de flash segue valendo)
     let gate = |ph: f32| if ph.fract() < 0.5 { 1.0 } else { 0.0 };
     let side = |ph: f32| if (ph.floor() as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+    let trail = |ms: &mut Ms, v: f32| ms.trail_b = ms.trail_b.max(v.min(0.9));
+    let vib = |ms: &mut Ms, v: f32| ms.vib = ms.vib.max(v.min(1.0));
     match fx {
         Nenhum => {}
-        Echo => ms.trail_b = ms.trail_b.max(0.55 + 0.35 * a),
+        Echo => {
+            trail(ms, 0.45 + 0.3 * a1);
+            vib(ms, 0.45 * a1);
+        }
         Delay => {
-            ms.trail_b = ms.trail_b.max(0.5 + 0.3 * a);
-            ms.off_x += 0.012 * a * gate(ph);
+            trail(ms, 0.4 + 0.3 * a1);
+            ms.off_x += 0.01 * a1 * gate(ph);
+            vib(ms, 0.4 * a1);
         }
-        PingPong => {
-            ms.trail_b = ms.trail_b.max(0.5 + 0.3 * a);
-            ms.off_x = 0.03 * a * side(ph);
+        PingPong | Pan => {
+            if fx == PingPong {
+                trail(ms, 0.4 + 0.3 * a1);
+            }
+            let s = if fx == Pan { (ph * TAU * 0.5).sin() } else { side(ph) };
+            ms.off_x = 0.025 * a1 * s;
+            vib(ms, 0.35 * a1);
         }
+        // reverb: espaço, não borrão — rastro moderado, brilho e cor que
+        // deriva devagar; é o efeito mais usado no knob, então é o mais bonito
         Reverb => {
-            ms.trail_b = ms.trail_b.max(0.75 + 0.2 * a);
-            ms.rad = ms.rad.max(0.35 * a);
+            trail(ms, 0.5 + 0.25 * a1);
+            ms.rad = ms.rad.max(0.1 * a1);
+            vib(ms, 0.35 + 0.55 * a1);
+            ms.hue_j += 0.05 * a1 * (t * 0.35).sin();
         }
         Spiral => {
-            ms.trail_b = ms.trail_b.max(0.6 + 0.3 * a);
-            ms.rot += 0.9 * a * dt;
-            ms.rad = ms.rad.max(0.2 * a);
+            trail(ms, 0.5 + 0.3 * a1);
+            ms.rot += 0.7 * a1 * dt;
+            vib(ms, 0.5 * a1);
         }
-        Trans => ms.int *= 1.0 - 0.7 * a.min(1.0) * (1.0 - gate(ph)),
-        Flanger => {
-            let l = 0.5 + 0.5 * (t * std::f32::consts::TAU * 0.5).sin();
+        Trans => {
+            ms.int *= 1.0 - 0.6 * a1 * (1.0 - gate(ph));
+            vib(ms, 0.3 * a1);
+        }
+        Flanger | EnigmaJet => {
+            let sp = if fx == EnigmaJet { 0.9 } else { 0.5 };
+            let l = 0.5 + 0.5 * (t * TAU * sp).sin();
             ms.p1 = 4; // separação RGB
-            ms.a1 = ms.a1.max(0.5 * a * l);
-            ms.hue_j += 0.06 * a * (l - 0.5);
+            ms.a1 = ms.a1.max((if fx == EnigmaJet { 0.6 } else { 0.4 }) * a1 * l);
+            ms.hue_j += (if fx == EnigmaJet { 0.15 } else { 0.07 }) * a1 * (l - 0.5);
+            vib(ms, 0.6 * a1);
         }
         Phaser => {
-            let s = (t * std::f32::consts::TAU * 0.35).sin();
-            ms.off_x += 0.008 * a * s;
-            ms.hue_j += 0.04 * a * s;
+            let s = (t * TAU * 0.35).sin();
+            ms.off_x += 0.006 * a1 * s;
+            ms.hue_j += 0.05 * a1 * s;
+            vib(ms, 0.5 * a1);
         }
-        Filter => ms.filt = ms.filt.min(-0.75 * a.min(1.0)),
+        Filter => ms.filt = ms.filt.min(-0.7 * a1),
         Pitch => {
-            ms.time_scale *= 1.0 + 0.8 * a;
-            ms.rad = ms.rad.max(0.15 * a);
+            ms.time_scale *= 1.0 + 0.7 * a1;
+            vib(ms, 0.3 * a1);
         }
-        Roll | SlipRoll => {
-            ms.int *= 1.0 - 0.45 * a.min(1.0) * (1.0 - gate(ph));
-            ms.trail_b = ms.trail_b.max(0.6 * a.min(1.0));
+        Roll | SlipRoll | RevRoll => {
+            ms.int *= 1.0 - 0.35 * a1 * (1.0 - gate(ph));
+            trail(ms, 0.5 * a1);
+            if fx == RevRoll {
+                ms.rot -= 0.5 * a1 * dt;
+            }
+            vib(ms, 0.35 * a1);
         }
         VinylBrake => {
-            ms.time_scale *= (1.0 - 0.95 * a.min(1.0)).max(0.0);
-            ms.int *= 1.0 - 0.45 * a.min(1.0);
+            ms.time_scale *= (1.0 - 0.95 * a1).max(0.0);
+            ms.int *= 1.0 - 0.4 * a1;
         }
-        Helix => {
-            ms.rot += 0.6 * a * dt;
-            ms.hue_j += 0.12 * a * (t * 0.5).fract();
+        Helix | MobiusSaw | MobiusTri => {
+            let ramp = match fx {
+                MobiusTri => 1.0 - (2.0 * (t * 0.25).fract() - 1.0).abs(),
+                _ => (t * 0.25).fract(),
+            };
+            ms.hue_j += 0.25 * a1 * ramp;
+            if fx == Helix {
+                ms.rot += 0.5 * a1 * dt;
+            }
+            vib(ms, 0.7 * a1);
         }
-        Noise => ms.grain_b = ms.grain_b.max(0.8 * a),
-        Crush => {
+        Noise => ms.grain_b = ms.grain_b.max(0.7 * a1),
+        Crush | Robot => {
             ms.p1 = 5; // mosaico
-            ms.a1 = ms.a1.max(0.45 * a);
+            ms.a1 = ms.a1.max(if fx == Robot { 0.2 } else { 0.4 } * a1);
+            if fx == Robot {
+                ms.hue_j += 0.1 * a1;
+            }
+        }
+        RevDelay => {
+            trail(ms, 0.45 + 0.3 * a1);
+            ms.rot -= 0.25 * a1 * dt;
+            vib(ms, 0.45 * a1);
+        }
+        MtDelay => {
+            trail(ms, 0.45 + 0.3 * a1);
+            ms.off_x += 0.008 * a1 * ((ph.fract() * 4.0).floor() - 1.5) / 1.5;
+            vib(ms, 0.45 * a1);
+        }
+        UpEcho | DownEcho => {
+            trail(ms, 0.45 + 0.3 * a1);
+            let up = if fx == UpEcho { 1.0 } else { -1.0 };
+            ms.hue_j += 0.08 * a1 * up * (ph.fract());
+            if fx == DownEcho {
+                ms.int *= 1.0 - 0.25 * a1;
+            }
+            vib(ms, 0.5 * a1);
+        }
+        LowCutEcho => {
+            trail(ms, 0.45 + 0.3 * a1);
+            ms.filt = ms.filt.max(0.35 * a1); // contornos, sem o peso
+            vib(ms, 0.4 * a1);
         }
     }
 }

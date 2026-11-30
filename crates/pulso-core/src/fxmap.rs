@@ -28,10 +28,21 @@ pub enum SoundFx {
     Helix,
     Noise,
     Crush,
+    RevDelay,
+    MtDelay,
+    UpEcho,
+    DownEcho,
+    Pan,
+    RevRoll,
+    Robot,
+    EnigmaJet,
+    MobiusSaw,
+    MobiusTri,
+    LowCutEcho,
 }
 
 impl SoundFx {
-    pub const ALL: [SoundFx; 17] = [
+    pub const ALL: [SoundFx; 28] = [
         SoundFx::Nenhum,
         SoundFx::Echo,
         SoundFx::Delay,
@@ -49,6 +60,43 @@ impl SoundFx {
         SoundFx::Helix,
         SoundFx::Noise,
         SoundFx::Crush,
+        SoundFx::RevDelay,
+        SoundFx::MtDelay,
+        SoundFx::UpEcho,
+        SoundFx::DownEcho,
+        SoundFx::Pan,
+        SoundFx::RevRoll,
+        SoundFx::Robot,
+        SoundFx::EnigmaJet,
+        SoundFx::MobiusSaw,
+        SoundFx::MobiusTri,
+        SoundFx::LowCutEcho,
+    ];
+
+    /// Beat FX do Rekordbox liberados para a FLX4, na ordem do menu.
+    pub const BEAT_UNLOCKED: [SoundFx; 22] = [
+        SoundFx::Delay,
+        SoundFx::Echo,
+        SoundFx::Spiral,
+        SoundFx::Reverb,
+        SoundFx::RevDelay,
+        SoundFx::MtDelay,
+        SoundFx::UpEcho,
+        SoundFx::DownEcho,
+        SoundFx::Trans,
+        SoundFx::Pan,
+        SoundFx::Filter,
+        SoundFx::Flanger,
+        SoundFx::Phaser,
+        SoundFx::SlipRoll,
+        SoundFx::Roll,
+        SoundFx::RevRoll,
+        SoundFx::Robot,
+        SoundFx::Pitch,
+        SoundFx::EnigmaJet,
+        SoundFx::MobiusSaw,
+        SoundFx::MobiusTri,
+        SoundFx::LowCutEcho,
     ];
 
     pub fn label(self) -> &'static str {
@@ -70,6 +118,17 @@ impl SoundFx {
             SoundFx::Helix => "Helix",
             SoundFx::Noise => "Noise",
             SoundFx::Crush => "Crush",
+            SoundFx::RevDelay => "Rev Delay",
+            SoundFx::MtDelay => "MT Delay",
+            SoundFx::UpEcho => "Up Echo",
+            SoundFx::DownEcho => "Down Echo",
+            SoundFx::Pan => "Pan",
+            SoundFx::RevRoll => "Rev Roll",
+            SoundFx::Robot => "Robot",
+            SoundFx::EnigmaJet => "Enigma Jet",
+            SoundFx::MobiusSaw => "Mobius Saw",
+            SoundFx::MobiusTri => "Mobius Tri",
+            SoundFx::LowCutEcho => "Low Cut Echo",
         }
     }
 
@@ -93,13 +152,24 @@ impl SoundFx {
             SoundFx::Helix => "giro com a cor subindo",
             SoundFx::Noise => "chiado e grão",
             SoundFx::Crush => "a imagem vira blocos (bitcrush)",
+            SoundFx::RevDelay => "rastro que volta ao contrário, girando de leve",
+            SoundFx::MtDelay => "várias cópias em degraus no tempo",
+            SoundFx::UpEcho => "eco que sobe de cor e clareia",
+            SoundFx::DownEcho => "eco que desce e escurece",
+            SoundFx::Pan => "a imagem balança de lado no ritmo",
+            SoundFx::RevRoll => "repete no ritmo girando ao contrário",
+            SoundFx::Robot => "blocos finos e cor metálica",
+            SoundFx::EnigmaJet => "jato de cor que varre forte",
+            SoundFx::MobiusSaw => "cor subindo sem parar (serra)",
+            SoundFx::MobiusTri => "cor que sobe e desce (triângulo)",
+            SoundFx::LowCutEcho => "eco só nos contornos, sem o peso",
         }
     }
 
     /// Cauda depois de soltar (s), como no som: eco e reverb demoram a sumir.
     pub fn tail(self) -> f32 {
         match self {
-            SoundFx::Echo | SoundFx::Delay | SoundFx::PingPong => 0.9,
+            SoundFx::Echo | SoundFx::Delay | SoundFx::PingPong | SoundFx::RevDelay | SoundFx::MtDelay | SoundFx::UpEcho | SoundFx::DownEcho | SoundFx::LowCutEcho => 0.9,
             SoundFx::Reverb => 1.6,
             SoundFx::Spiral | SoundFx::Helix => 0.7,
             SoundFx::VinylBrake => 0.35,
@@ -120,6 +190,59 @@ pub struct FxMap {
     pub beat_cur: usize,
     /// Força geral dos efeitos de pad e Beat FX (0–1,5).
     pub strength: f32,
+    /// Efeito do knob de filtro (Sound Color FX) de cada canal.
+    pub color: ColorFx,
+    /// O jog mexe na imagem (giro, empurrão). Desligado: só o som.
+    pub jog: bool,
+}
+
+/// Sound Color FX do Rekordbox (knob CFX/filtro de cada canal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorFx {
+    #[default]
+    Filter,
+    Jet,
+    Crush,
+    Noise,
+    Pitch,
+    Space,
+    DubEcho,
+    Sweep,
+    GateComp,
+}
+
+impl ColorFx {
+    pub const ALL: [ColorFx; 9] = [ColorFx::Filter, ColorFx::Jet, ColorFx::Crush, ColorFx::Noise, ColorFx::Pitch, ColorFx::Space, ColorFx::DubEcho, ColorFx::Sweep, ColorFx::GateComp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorFx::Filter => "Filter",
+            ColorFx::Jet => "Jet",
+            ColorFx::Crush => "Crush",
+            ColorFx::Noise => "Noise",
+            ColorFx::Pitch => "Pitch",
+            ColorFx::Space => "Space",
+            ColorFx::DubEcho => "Dub Echo",
+            ColorFx::Sweep => "Sweep",
+            ColorFx::GateComp => "Gate/Comp",
+        }
+    }
+
+    /// Efeito de Beat/Pad FX com o mesmo visual (Filter e Pitch são de dois lados).
+    pub fn as_sound(self) -> SoundFx {
+        match self {
+            ColorFx::Filter => SoundFx::Filter,
+            ColorFx::Jet => SoundFx::EnigmaJet,
+            ColorFx::Crush => SoundFx::Crush,
+            ColorFx::Noise => SoundFx::Noise,
+            ColorFx::Pitch => SoundFx::Pitch,
+            ColorFx::Space => SoundFx::Reverb,
+            ColorFx::DubEcho => SoundFx::Echo,
+            ColorFx::Sweep => SoundFx::Phaser,
+            ColorFx::GateComp => SoundFx::Trans,
+        }
+    }
 }
 
 impl Default for FxMap {
@@ -128,9 +251,11 @@ impl Default for FxMap {
         Self {
             pad1: [Echo, Delay, Reverb, Trans, Roll, Spiral, Flanger, VinylBrake],
             pad2: [Pitch, Phaser, Helix, Noise, Crush, Filter, PingPong, SlipRoll],
-            beat: vec![Delay, Echo, PingPong, Spiral, Reverb, Trans, Filter, Flanger, Phaser, Pitch, SlipRoll, Roll, VinylBrake, Helix],
-            beat_cur: 0,
+            beat: SoundFx::BEAT_UNLOCKED.to_vec(),
+            beat_cur: 3,
             strength: 1.0,
+            color: ColorFx::Filter,
+            jog: false,
         }
     }
 }

@@ -80,31 +80,34 @@ async function open() {
 async function wake() { try { lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) wake(); });
 async function loop() {
+  // até 2 quadros a caminho ao mesmo tempo, ~25 por segundo, sem esperar a
+  // resposta para capturar o próximo (o atraso da rede não derruba os fps)
   const v = $('#v');
-  let sent = 0, t0 = performance.now(), fails = 0;
+  let sent = 0, t0 = performance.now(), fails = 0, inflight = 0, last = 0;
+  const W = 768;
+  const send = (blob) => {
+    inflight++;
+    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular' });
+    fetch('/frame?' + q, { method: 'POST', body: blob, cache: 'no-store', keepalive: false })
+      .then(r => { if (!r.ok) throw new Error(r.status); sent++; fails = 0; })
+      .catch(() => { fails++; st('Sem conexão com o notebook (' + fails + '). Confira se está no mesmo Wi-Fi.'); })
+      .finally(() => { inflight--; });
+  };
   while (running) {
-    const w = 960, h = Math.round(w * (v.videoHeight || 9) / (v.videoWidth || 16));
-    if (v.videoWidth) {
-      canvas.width = w; canvas.height = h;
-      ctx.drawImage(v, 0, 0, w, h);
-      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.62));
-      const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular' });
-      try {
-        const r = await fetch('/frame?' + q, { method: 'POST', body: blob, cache: 'no-store' });
-        if (!r.ok) throw new Error(r.status);
-        sent++; fails = 0;
-      } catch (e) {
-        fails++;
-        st('Sem conexão com o notebook (' + fails + '). Confira se está no mesmo Wi-Fi.');
-        await new Promise(r => setTimeout(r, 500));
-      }
-      const dt = (performance.now() - t0) / 1000;
-      if (dt > 2) { st('<span class="tag">ao vivo</span> · ' + (sent / dt).toFixed(0) + ' quadros/s · ' + role); sent = 0; t0 = performance.now(); }
+    const now = performance.now();
+    if (v.videoWidth && inflight < 2 && now - last >= 38) {
+      last = now;
+      const h = Math.round(W * v.videoHeight / v.videoWidth);
+      if (canvas.width !== W || canvas.height !== h) { canvas.width = W; canvas.height = h; }
+      ctx.drawImage(v, 0, 0, W, h);
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.55));
+      if (blob) send(blob);
     }
-    await new Promise(r => setTimeout(r, 40));
+    const dt = (now - t0) / 1000;
+    if (dt > 2) { if (!fails) st('<span class="tag">ao vivo</span> · ' + (sent / dt).toFixed(0) + ' quadros/s · ' + role); sent = 0; t0 = now; }
+    await new Promise(r => (v.requestVideoFrameCallback ? v.requestVideoFrameCallback(() => r()) : setTimeout(r, 15)));
   }
-}
-$('#go').onclick = async () => {
+}$('#go').onclick = async () => {
   if (running) { running = false; $('#go').textContent = 'LIGAR CÂMERA'; $('#badge').textContent = 'PARADA'; $('#badge').classList.remove('on'); if (lock) lock.release(); return; }
   try { await open(); } catch (e) { st('Não consegui abrir a câmera: ' + e.message + '. Aceite a permissão de câmera.'); return; }
   running = true; wake();

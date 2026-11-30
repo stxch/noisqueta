@@ -101,6 +101,7 @@ impl Vis {
             rate: ms.rate,
             black: ms.black_s,
             off: [ms.off_x, 0.0],
+            pad: [0.0, 0.0, ms.vib],
             tint: [tint[0], tint[1], tint[2], 1.0],
             ..Default::default()
         }

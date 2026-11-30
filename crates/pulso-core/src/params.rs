@@ -342,6 +342,12 @@ impl Params {
     }
 
     fn sanitize(&mut self) {
+        // lista do Beat FX antiga (antes dos 22 do Rekordbox): troca pela nova, no Reverb
+        if !self.fxmap.beat.contains(&crate::fxmap::SoundFx::Robot) {
+            self.fxmap.beat = crate::fxmap::SoundFx::BEAT_UNLOCKED.to_vec();
+            self.fxmap.beat_cur = 3;
+        }
+        self.fxmap.beat_cur = self.fxmap.beat_cur.min(self.fxmap.beat.len().saturating_sub(1));
         if !ORDER.iter().any(|t| t.key() == self.theme) {
             self.theme = "xerox".into();
         }

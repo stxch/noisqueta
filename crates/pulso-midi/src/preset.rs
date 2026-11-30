@@ -78,7 +78,7 @@ impl Preset {
         ] {
             p.skip.insert(k);
         }
-        let fxn_join = FXN.join(", ");
+
         for d in 0u8..2 {
             let n_ = 0x90 + d;
             let k_ = 0xB0 + d;
@@ -147,13 +147,14 @@ impl Preset {
         p.c("xf".into(), "xf", "CROSSFADER".into(), -1, vec![(0xB6, 0x1F, "")], "Equilibra os decks e, se ligado no painel, mistura dois temas usando as transições.", g(430.0, 488.0, 140.0, 18.0), "CROSSFADER");
         p.c("browse".into(), "browse", "BROWSE".into(), -1, vec![(0xB6, 0x40, ""), (0xB6, 0x64, "shift"), (0x96, 0x41, "aperto"), (0x96, 0x42, "aperto+shift")], "Girar: troca de mídia. Apertar: corte seco para o próximo tema.", c(500.0, 92.0, 20.0), "BROWSE");
         p.c("headMix".into(), "headMix", "HEADPHONES MIX".into(), -1, vec![(0xB6, 0x0C, "")], "Quantidade de grão de filme extra.", c(500.0, 186.0, 14.0), "MIX");
-        p.c("fxSel".into(), "fxSel", "BEAT FX SELECT".into(), -1, vec![(0x94, 0x63, ""), (0x94, 0x64, "shift")], &format!("Escolhe o efeito visual do FX ON: {fxn_join}."), g(620.0, 24.0, 72.0, 24.0), "FX SELECT");
+        p.c("fxSel".into(), "fxSel", "BEAT FX SELECT".into(), -1, vec![(0x94, 0x63, ""), (0x94, 0x64, "shift")], "Só no som: o efeito visual é escolhido no painel ou girando o MIC LEVEL.", g(620.0, 24.0, 72.0, 24.0), "FX SELECT");
         p.c("beatL".into(), "beatL", "BEAT ◀".into(), -1, vec![(0x94, 0x4A, "")], "Deixa o efeito mais lento (mais batidas por ciclo).", g(700.0, 24.0, 40.0, 24.0), "BEAT◀");
         p.c("beatR".into(), "beatR", "BEAT ▶".into(), -1, vec![(0x94, 0x4B, "")], "Deixa o efeito mais rápido.", g(746.0, 24.0, 40.0, 24.0), "BEAT▶");
         p.c("fxCh".into(), "fxCh", "BEAT FX CH SELECT".into(), -1, vec![(0x94, 0x10, "CH1"), (0x95, 0x11, "CH2")], "Só informa o canal do efeito; o visual vale para a tela toda.", g(794.0, 24.0, 72.0, 24.0), "CH SELECT");
         p.c("fxLevel".into(), "fxLevel", "LEVEL/DEPTH".into(), -1, vec![(0xB4, 0x02, "")], "Intensidade do efeito visual do FX ON.", c(888.0, 36.0, 15.0), "LEVEL");
         p.c("fxOn".into(), "fxOn", "BEAT FX ON/OFF".into(), -1, vec![(0x94, 0x47, ""), (0x95, 0x47, ""), (0x94, 0x43, "shift"), (0x95, 0x43, "shift")], "Liga/desliga o efeito visual escolhido no FX SELECT, no ritmo do BEAT ◀ ▶.", g(912.0, 24.0, 66.0, 24.0), "FX ON");
         p.c("masterCue".into(), "masterCue", "MASTER CUE".into(), -1, vec![], "Blackout: apaga/acende a projeção.", g(476.0, 130.0, 48.0, 20.0), "M.CUE");
+        p.c("micLevel".into(), "micLevel", "MIC LEVEL".into(), -1, vec![], "Escolhe o Beat FX visual girando (a lista da aba Pads e FX). Se não acender, use Aprender: na FLX4 este knob pode não mandar MIDI.", c(560.0, 470.0, 14.0), "MIC");
         p.c("smartFader".into(), "smartFader", "SMART FADER".into(), -1, vec![], "Liga/desliga a troca automática de tema a cada 32 batidas.", g(470.0, 228.0, 60.0, 20.0), "SMART FADER");
         p.c("smartCfx".into(), "smartCfx", "SMART CFX".into(), -1, vec![], "Liga/desliga o caleidoscópio.", g(470.0, 314.0, 60.0, 20.0), "SMART CFX");
         p

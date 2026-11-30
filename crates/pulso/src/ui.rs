@@ -88,7 +88,22 @@ fn fx_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 }
             }
         });
-        ui.label(RichText::new("O seletor FX SELECT da FLX4 anda nesta lista na mesma ordem do Rekordbox; se ficar dessincronizado, clique no efeito que está aceso lá.").small().color(DIM));
+        ui.label(RichText::new("Clique no Beat FX que está aceso no Rekordbox. O FX SELECT da FLX4 não troca o visual; para trocar pela controladora, gire o MIC LEVEL (se ele não mandar MIDI, use Aprender no mapa da FLX4).").small().color(DIM));
+        ui.add_space(4.0);
+        ui.label(RichText::new("KNOB DE FILTRO (SOUND COLOR FX)").font(bebas(17.0)));
+        ui.horizontal_wrapped(|ui| {
+            for c in pulso_core::fxmap::ColorFx::ALL {
+                if ui.selectable_label(u.p.fxmap.color == c, c.label()).on_hover_text(c.as_sound().visual()).clicked() {
+                    u.p.fxmap.color = c;
+                    ch = true;
+                }
+            }
+        });
+        ui.label(RichText::new("O mesmo efeito escolhido no Rekordbox para o knob CFX de cada canal; o knob controla a força.").small().color(DIM));
+        ch |= ui
+            .checkbox(&mut u.p.fxmap.jog, "Jog mexe na imagem (giro e empurrão)")
+            .on_hover_text("Desligado, o jog só serve para o som.")
+            .changed();
         ui.horizontal(|ui| {
             ui.label("força dos efeitos");
             ch |= ui.add(egui::Slider::new(&mut u.p.fxmap.strength, 0.0..=1.5).show_value(false)).changed();

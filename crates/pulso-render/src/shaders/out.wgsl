@@ -92,6 +92,16 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   }
   c = mix(c, vec3f(lum(c)), min(1.0, o.tens * 0.7 + o.rad * 0.3));
   if (abs(o.huej) > 0.001) { c = hue(c, o.huej); }
+  // cor viva enquanto um efeito da controladora toca (pad2 = MS.vib): satura,
+  // tinge com as cores do tema (pinta até tema preto e branco) e deriva o tom
+  if (o.pad2 > 0.001) {
+    let v = min(o.pad2, 1.0);
+    let l = lum(c);
+    c = max(mix(vec3f(l), c, 1.0 + v * 1.1), vec3f(0.0));
+    let tc = o.tint.rgb / max(max(o.tint.r, max(o.tint.g, o.tint.b)), 0.05);
+    c = mix(c, c * (0.45 + tc) + tc * l * 0.25, v * 0.55);
+    c = hue(c, v * 0.12 * sin(o.t2 * 0.6));
+  }
   c = clamp((c - 0.5) * (1.0 + o.con * (1.5 + o.b2)) + 0.5, vec3f(0.0), vec3f(1.0));
   c += (hash(FC + fract(o.t2 * 24.0) * vec2f(71.0, 13.0)) - 0.5) * o.gr * (0.25 + 0.3 * o.h2);
   c = fxk(c, o.p1, o.a1);
