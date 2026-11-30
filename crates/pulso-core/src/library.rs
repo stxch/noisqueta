@@ -61,6 +61,17 @@ pub struct Pref {
     pub energy: u8,
     /// Chave do tema ("" = não muda).
     pub theme: String,
+    /// Memória visual: o visual ajustado ao vivo nesta faixa (só por faixa).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+}
+
+/// Visual guardado de uma faixa: tema, ajustes do tema e estilo do set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Memory {
+    pub theme: String,
+    pub params: crate::params::ThemeParams,
+    pub style: crate::params::StyleConfig,
 }
 
 fn attr(tag: &str, name: &str) -> String {
@@ -250,6 +261,7 @@ pub fn pref_of<'a>(id: &str, track: &'a HashMap<String, Pref>, pl: Option<&'a Pr
         genre: if t.genre.is_empty() { p.genre } else { t.genre },
         energy: if t.energy == 0 { p.energy } else { t.energy },
         theme: if t.theme.is_empty() { p.theme } else { t.theme },
+        memory: t.memory,
     }
 }
 

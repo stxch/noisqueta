@@ -162,6 +162,15 @@ fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             }
             ui.label(RichText::new("LOAD da FLX4 também avança").small().color(DIM));
         });
+        ui.horizontal(|ui| {
+            let t = if u.set.cur_memory { "atualizar visual desta faixa" } else { "lembrar visual desta faixa" };
+            if ui.button(t).on_hover_text("Guarda o tema, os ajustes e o estilo de agora; quando a faixa voltar a tocar, o visual volta igual.").clicked() {
+                u.actions.push(Action::MemorySave(true));
+            }
+            if u.set.cur_memory && ui.small_button("esquecer").clicked() {
+                u.actions.push(Action::MemorySave(false));
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("ordenar por energia:").small().color(DIM));
             for c in pulso_core::library::Curve::ALL {
@@ -764,6 +773,7 @@ pub enum Action {
     SetAnalyze,
     OverlayPick,
     PhraseSync,
+    MemorySave(bool),
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),
@@ -791,6 +801,8 @@ pub struct SetUi {
     pub playlists: Vec<String>,
     pub rows: Vec<SetRow>,
     pub cur: usize,
+    /// A faixa atual tem visual guardado.
+    pub cur_memory: bool,
     pub played: Vec<String>,
     pub pl_pref: pulso_core::library::Pref,
     /// Análise em andamento: (feitas, total).

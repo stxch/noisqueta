@@ -1030,7 +1030,19 @@ impl App {
                 self.set_theme(t, false);
             }
         }
-        if pref.energy > 0 {
+        if let Some(m) = &pref.memory {
+            // memória visual: volta o visual exato que o DJ guardou
+            if let Some(t) = ThemeId::from_key(&m.theme) {
+                if t != self.p.theme_id() {
+                    self.set_theme(t, false);
+                }
+                self.p.store.insert(m.theme.clone(), m.params.clone());
+                if !self.tr.active {
+                    self.p.cur = m.params.clone();
+                }
+            }
+            self.p.style = m.style.clone();
+        } else if pref.energy > 0 {
             // energia orienta peso e densidade, não brilho
             let e = pref.energy as f32;
             self.p.style.intensity = 0.55 + e * 0.095;
@@ -1441,6 +1453,19 @@ impl App {
             }
             Action::SetAnalyze => self.analysis_start(),
             Action::PhraseSync => self.tr.phrase_sync(),
+            Action::MemorySave(on) => {
+                let ids = self.set_ids();
+                if let Some(id) = ids.get(self.p.set.cur).cloned() {
+                    let e = self.p.set.tracks.entry(id).or_default();
+                    e.memory = on.then(|| pulso_core::library::Memory {
+                        theme: self.p.theme.clone(),
+                        params: self.p.cur.clone(),
+                        style: self.p.style.clone(),
+                    });
+                    self.flash_msg(String::from(if on { "Visual guardado para esta faixa" } else { "Memória da faixa apagada" }));
+                    self.dirty = true;
+                }
+            }
             Action::OverlayPick => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Imagem com transparência", &["png", "webp"]).pick_file() {
                     self.p.overlay.png = p.display().to_string();
@@ -1899,6 +1924,7 @@ impl App {
         }
         let rec_folder = self.rec_folder().display().to_string();
         let set_ids = self.set_ids();
+        let cur_memory = set_ids.get(self.p.set.cur).and_then(|id| self.p.set.tracks.get(id)).is_some_and(|p| p.memory.is_some());
         let (gname, gauto) = (self.genre().name, self.p.genre_auto && !self.auto_genre.is_empty());
         let Some(g) = self.gpu.as_mut() else { return };
         let device = g.renderer.device().clone();
@@ -2002,6 +2028,7 @@ impl App {
                 playlists: self.library.as_ref().map(|l| l.playlists.iter().map(|p| p.name.clone()).collect()).unwrap_or_default(),
                 rows,
                 cur: self.p.set.cur,
+                cur_memory,
                 played: self.played.clone(),
                 analysing: self.analysis_rx.as_ref().map(|_| self.analysis_prog),
                 pl_pref,
