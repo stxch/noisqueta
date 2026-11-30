@@ -62,7 +62,8 @@ impl ThemeParams {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
-    /// "demo", "loopback" ou "input".
+    /// "auto", "loopback", "input" ou "demo" (a demonstração não volta ao
+    /// reabrir: qualquer valor fora de loopback/input abre em automático).
     pub kind: String,
     /// Nome do dispositivo escolhido.
     pub device: String,
@@ -210,7 +211,7 @@ impl Default for Params {
             xf_b: "simas".into(),
             store: BTreeMap::new(),
             flx: serde_json::json!({ "learned": {} }),
-            audio: AudioConfig { kind: "demo".into(), device: String::new() },
+            audio: AudioConfig { kind: "auto".into(), device: String::new() },
             output: OutputConfig::default(),
             link: LinkConfig::default(),
             drop_fx: DropConfig::default(),

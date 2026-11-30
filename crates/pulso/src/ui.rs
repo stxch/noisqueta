@@ -381,6 +381,28 @@ fn presets_ui(ui: &mut egui::Ui, u: &mut UiCtx) {
 }
 
 /// Barra de estado sob o preview: o que importa de relance durante o set.
+/// O que o modo automático encontrou, em uma linha.
+fn auto_line(ui: &mut egui::Ui, a: Option<&pulso_audio::AutoInfo>) {
+    use pulso_audio::detect::Reason;
+    const OK: Color32 = Color32::from_rgb(0x6c, 0xf0, 0x9a);
+    const WARN: Color32 = Color32::from_rgb(0xff, 0xc2, 0x1f);
+    let Some(a) = a else {
+        ui.label(RichText::new("procurando a saída de áudio…").small().color(DIM));
+        return;
+    };
+    let dev = a.device.as_deref().unwrap_or("—");
+    let (txt, col) = match a.reason {
+        Some(Reason::Rekordbox) => (format!("Rekordbox tocando em {dev}"), OK),
+        _ if a.rekordbox_running => (
+            format!("Rekordbox aberto, mas sem saída no Windows: ligue o PC MASTER OUT. Por enquanto: {dev}"),
+            WARN,
+        ),
+        Some(Reason::Playing) => (format!("Rekordbox fechado; usando a saída com som: {dev}"), DIM),
+        _ => (format!("Rekordbox fechado e nada tocando; usando a saída padrão: {dev}"), DIM),
+    };
+    ui.label(RichText::new(txt).small().color(col));
+}
+
 fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
     let chip = |ui: &mut egui::Ui, on: bool, col: Color32, txt: String| {
         let (bg, fg) = if on { (col, Color32::BLACK) } else { (Color32::from_white_alpha(18), DIM) };
@@ -403,6 +425,11 @@ fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
             chip(ui, false, CH, format!("áudio {bpm}"));
         }
         chip(ui, u.midi_status.starts_with("DDJ-FLX4 reconhecida"), CM, "FLX4".into());
+        if let Some(a) = u.status.auto.as_ref().filter(|a| a.rekordbox_running) {
+            // aceso = o som do Pulso está vindo da saída do Rekordbox
+            let on = a.rekordbox_out.is_some() && a.rekordbox_out == a.device;
+            chip(ui, on, CM, "REKORDBOX".into());
+        }
         chip(ui, u.out_monitor.is_some(), CH, if u.out_monitor.is_some() { "PROJETOR".into() } else { "janela".into() });
         if u.sig.tension > 0.15 {
             chip(ui, true, CB, format!("BUILD-UP {:.0}%", u.sig.tension * 100.0));
@@ -502,7 +529,13 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     // ---------- áudio ----------
     section(ui, "Fonte de áudio", true, |ui| {
         let is_demo = u.p.audio.kind == "demo";
+        let is_auto = !is_demo && u.p.audio.kind != "loopback" && u.p.audio.kind != "input";
         ui.horizontal(|ui| {
+            if ui.selectable_label(is_auto, RichText::new("Automático").strong()).on_hover_text(
+                "Acha sozinho a saída onde o Rekordbox está tocando (PC MASTER OUT). Sem o Rekordbox, usa a saída que tem som.",
+            ).clicked() {
+                u.actions.push(Action::SetSource(Source::Auto));
+            }
             if ui.selectable_label(is_demo, "Demonstração").clicked() {
                 u.actions.push(Action::SetSource(Source::Demo));
             }
@@ -510,7 +543,10 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
                 u.actions.push(Action::RefreshDevices);
             }
         });
-        let sel_text = if is_demo { "escolha um dispositivo…".to_string() } else { u.p.audio.device.clone() };
+        if is_auto {
+            auto_line(ui, u.status.auto.as_ref());
+        }
+        let sel_text = if is_demo || is_auto { "escolher manualmente…".to_string() } else { u.p.audio.device.clone() };
         egui::ComboBox::from_id_salt("dev").width(350.0).selected_text(sel_text).show_ui(ui, |ui| {
             ui.label(RichText::new("Saídas (captura do que toca nelas)").color(DIM).small());
             for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Loopback) {

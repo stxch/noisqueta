@@ -233,7 +233,8 @@ fn source_of(p: &Params) -> Source {
     match p.audio.kind.as_str() {
         "loopback" => Source::Device { kind: DeviceKind::Loopback, name: p.audio.device.clone() },
         "input" => Source::Device { kind: DeviceKind::Input, name: p.audio.device.clone() },
-        _ => Source::Demo,
+        // automático; a demonstração também abre em automático
+        _ => Source::Auto,
     }
 }
 
@@ -777,6 +778,9 @@ impl App {
                 match &s {
                     Source::Demo => {
                         self.p.audio.kind = "demo".into();
+                    }
+                    Source::Auto => {
+                        self.p.audio.kind = "auto".into();
                     }
                     Source::Device { kind, name } => {
                         self.p.audio.kind = if *kind == DeviceKind::Loopback { "loopback" } else { "input" }.into();

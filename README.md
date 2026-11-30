@@ -20,7 +20,7 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
 1. **Rekordbox** (modo Performance): PC MASTER OUT ligado, saindo no alto-falante do fifine; botão **LINK** ligado.
 2. **Windows:** projetor no HDMI em modo **Estender** (Win+P).
 3. **Pulso:**
-   - *Fonte de áudio*: escolha a saída do fifine (loopback). A linha "sinal X%" tem que se mexer com a música.
+   - *Fonte de áudio*: **Automático** (o padrão) acha sozinho a saída onde o Rekordbox está tocando e mostra "Rekordbox tocando em …". A linha "sinal X%" tem que se mexer com a música. Na barra de estado, o chip REKORDBOX aceso quer dizer que o som vem dele.
    - *Sincronia*: deve mostrar "1 app na sessão" e o BPM do Rekordbox.
    - *DDJ-FLX4*: "reconhecida". "Ver mapa da FLX4" mostra cada controle acendendo.
    - *Saída*: a tela cheia vai sozinha para o projetor. O painel fica no notebook.
@@ -55,6 +55,8 @@ Em **Tema → Presets**: escreva um nome e clique em **Salvar** para guardar os 
 | Sintoma | O que fazer |
 |---|---|
 | "nada chegando" na fonte de áudio | A saída escolhida está parada ou é outra; confira o PC MASTER OUT do Rekordbox. |
+| "Rekordbox aberto, mas sem saída no Windows" | O Rekordbox só está mandando som para a FLX4 (ASIO), que o Windows não deixa capturar. Ligue o **PC MASTER OUT** nas preferências de áudio do Rekordbox. |
+| Automático pegou a saída errada | Escolha manualmente na lista; a escolha manual fica salva. Para voltar, clique em **Automático**. |
 | FLX4 não abre com o Rekordbox aberto | Precisa do Windows MIDI Services (Windows 11 24H2/25H2 atualizado). |
 | FPS baixo de repente | Monitor ou projetor em descanso; deixe ligado "Não deixar o Windows apagar a tela". |
 | Link sem ninguém na sessão | Libere o Pulso no firewall para **rede privada**; ligue o LINK no Rekordbox. |

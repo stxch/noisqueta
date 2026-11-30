@@ -7,6 +7,7 @@
 //! quadro. Nada aloca no caminho quente.
 
 pub mod analyzer;
+pub mod detect;
 pub mod drop;
 
 use analyzer::{demo_raw, Dsp, Spectrum, HOP};
@@ -37,6 +38,19 @@ pub struct DeviceInfo {
 pub enum Source {
     Demo,
     Device { kind: DeviceKind, name: String },
+    /// Escolhe sozinho: a saída onde o Rekordbox toca, senão a que tem som,
+    /// senão a padrão do Windows (ver `detect`).
+    Auto,
+}
+
+/// O que o modo automático encontrou (para o painel).
+#[derive(Clone, Debug, Default)]
+pub struct AutoInfo {
+    pub device: Option<String>,
+    pub reason: Option<detect::Reason>,
+    pub rekordbox_running: bool,
+    /// O Rekordbox tem uma saída aberta no Windows (PC MASTER OUT).
+    pub rekordbox_out: Option<String>,
 }
 
 /// Lista saídas (para loopback) e entradas.
@@ -73,11 +87,24 @@ pub struct AudioStatus {
     pub error: Option<String>,
     /// Segundos desde o último pacote vindo do dispositivo.
     pub silent_for: f32,
+    /// Preenchido no modo automático.
+    pub auto: Option<AutoInfo>,
 }
 
 enum Cmd {
     SetSource(Source),
+    /// O detector escolheu esta saída (só vale no modo automático).
+    AutoPick(String),
     Quit,
+}
+
+/// Estado do detector do modo automático.
+#[derive(Default)]
+struct AutoCtl {
+    on: std::sync::atomic::AtomicBool,
+    /// Muda a cada entrada no modo automático: o detector recomeça do zero.
+    generation: AtomicU32,
+    quit: std::sync::atomic::AtomicBool,
 }
 
 pub struct AudioEngine {
@@ -86,7 +113,9 @@ pub struct AudioEngine {
     sens: Arc<[AtomicU32; 3]>,
     status: Arc<Mutex<AudioStatus>>,
     tap: TapShared,
+    auto: Arc<AutoCtl>,
     thread: Option<std::thread::JoinHandle<()>>,
+    detector: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AudioEngine {
@@ -98,14 +127,25 @@ impl AudioEngine {
         let (s2, st2) = (sens.clone(), status.clone());
         let tap = TapShared::default();
         let tap2 = tap.clone();
+        let auto = Arc::new(AutoCtl::default());
+        auto.on.store(source == Source::Auto, Ordering::Relaxed);
         let thread = std::thread::Builder::new()
             .name("pulso-audio".into())
             .spawn(move || worker(rx, input, s2, st2, source, tap2))
             .expect("thread de áudio");
-        Self { tx, signals: output, sens, status, tap, thread: Some(thread) }
+        let (a2, tx2, st3) = (auto.clone(), tx.clone(), status.clone());
+        let detector = std::thread::Builder::new()
+            .name("pulso-audio-detect".into())
+            .spawn(move || detector(a2, tx2, st3))
+            .expect("thread de detecção de áudio");
+        Self { tx, signals: output, sens, status, tap, auto, thread: Some(thread), detector: Some(detector) }
     }
 
     pub fn set_source(&self, s: Source) {
+        if s == Source::Auto {
+            self.auto.generation.fetch_add(1, Ordering::Relaxed);
+        }
+        self.auto.on.store(s == Source::Auto, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::SetSource(s));
     }
 
@@ -133,10 +173,51 @@ impl AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        self.auto.quit.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Quit);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        if let Some(t) = self.detector.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Varre as saídas a cada segundo enquanto o modo automático está ligado e
+/// manda a escolha para a thread de áudio. Fica fora dela porque as consultas
+/// ao Windows levam alguns milissegundos.
+fn detector(ctl: Arc<AutoCtl>, tx: mpsc::Sender<Cmd>, status: Arc<Mutex<AudioStatus>>) {
+    let mut picker = detect::AutoPicker::default();
+    let mut gen = u32::MAX;
+    let mut next = Instant::now();
+    while !ctl.quit.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+        if !ctl.on.load(Ordering::Relaxed) {
+            continue;
+        }
+        let g = ctl.generation.load(Ordering::Relaxed);
+        if g != gen {
+            gen = g;
+            picker = detect::AutoPicker::default();
+            next = Instant::now();
+        }
+        if Instant::now() < next {
+            continue;
+        }
+        next = Instant::now() + Duration::from_secs(1);
+        let scan = detect::scan();
+        if let Some(name) = picker.update(&scan) {
+            log::info!("áudio automático: {name} ({:?})", picker.reason);
+            let _ = tx.send(Cmd::AutoPick(name));
+        }
+        let info = AutoInfo {
+            device: picker.current.clone(),
+            reason: picker.reason,
+            rekordbox_running: scan.rekordbox_running,
+            rekordbox_out: scan.rekordbox_endpoint(picker.current.as_deref()).map(|e| e.name.clone()),
+        };
+        set_status(&status, |s| s.auto = Some(info));
     }
 }
 
@@ -287,6 +368,8 @@ fn worker(
     let mut chunk = [0f32; 1024];
     let mut demo_last = Instant::now();
     let mut reopen = true;
+    // saída escolhida pelo detector no modo automático
+    let mut auto_dev: Option<String> = None;
 
     loop {
         // comandos
@@ -294,8 +377,18 @@ fn worker(
             match c {
                 Cmd::Quit => return,
                 Cmd::SetSource(s) => {
+                    auto_dev = None;
+                    if s != Source::Auto {
+                        set_status(&status, |st| st.auto = None);
+                    }
                     source = s;
                     reopen = true;
+                }
+                Cmd::AutoPick(n) => {
+                    if source == Source::Auto && auto_dev.as_deref() != Some(n.as_str()) {
+                        auto_dev = Some(n);
+                        reopen = true;
+                    }
                 }
             }
         }
@@ -309,24 +402,38 @@ fn worker(
             if let Ok(mut s) = tap.slot.lock() {
                 *s = None;
             }
-            match &source {
-                Source::Demo => {
+            let is_auto = source == Source::Auto;
+            let target = match &source {
+                Source::Demo => None,
+                Source::Device { kind, name } => Some((*kind, name.clone())),
+                Source::Auto => auto_dev.clone().map(|n| (DeviceKind::Loopback, n)),
+            };
+            match (&source, target) {
+                (Source::Demo, _) => {
                     set_status(&status, |s| {
                         *s = AudioStatus { label: "demonstração (batida simulada a 126 BPM)".into(), ..Default::default() }
                     });
                     demo_last = Instant::now();
                 }
-                Source::Device { kind, name } => match open(*kind, name, &tap) {
+                (_, None) => {
+                    set_status(&status, |s| {
+                        let auto = s.auto.take();
+                        *s = AudioStatus { label: "procurando a saída de áudio…".into(), auto, ..Default::default() }
+                    });
+                }
+                (_, Some((kind, name))) => match open(kind, &name, &tap) {
                     Ok((l, ch)) => {
                         if (l.sr as f32 - spec.sample_rate).abs() > 0.5 {
                             spec = Spectrum::new(l.sr as f32);
                         }
-                        let label = match kind {
-                            DeviceKind::Loopback => format!("{name} (loopback)"),
-                            DeviceKind::Input => name.clone(),
+                        let label = match (kind, is_auto) {
+                            (DeviceKind::Loopback, true) => format!("{name} (automático)"),
+                            (DeviceKind::Loopback, false) => format!("{name} (loopback)"),
+                            (DeviceKind::Input, _) => name.clone(),
                         };
                         set_status(&status, |s| {
-                            *s = AudioStatus { label, sample_rate: l.sr, channels: ch, ..Default::default() }
+                            let auto = s.auto.take();
+                            *s = AudioStatus { label, sample_rate: l.sr, channels: ch, auto, ..Default::default() }
                         });
                         last_packet = Instant::now();
                         live = Some(l);
@@ -352,7 +459,7 @@ fn worker(
                     out.write(dsp.sig);
                 }
             }
-            (Source::Device { .. }, Some(l)) => {
+            (_, Some(l)) => {
                 let failed = l.failed.lock().ok().and_then(|mut f| f.take());
                 if let Some(msg) = failed {
                     // dispositivo sumiu ou foi invalidado: tenta reabrir
@@ -402,7 +509,7 @@ fn worker(
                 let sf = last_real.elapsed().as_secs_f32();
                 set_status(&status, |s| s.silent_for = sf);
             }
-            (Source::Device { .. }, None) => {}
+            (_, None) => {}
         }
         std::thread::sleep(Duration::from_millis(1));
     }
