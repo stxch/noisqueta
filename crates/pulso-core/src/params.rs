@@ -85,11 +85,15 @@ pub struct OutputConfig {
     pub max_fps: u32,
     /// Já passou pela troca do padrão para 60 fps (versões antigas usavam 0).
     pub fps60: bool,
+    /// Sem projetor: "flutuante" (miniatura sempre por cima, ex.: sobre o
+    /// Rekordbox), "janela" ou "escondida" (só o preview do painel; o visual
+    /// e a gravação continuam em segundo plano).
+    pub window_mode: String,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true, max_fps: 60, fps60: true }
+        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true, max_fps: 60, fps60: true, window_mode: "flutuante".into() }
     }
 }
 

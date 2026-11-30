@@ -924,6 +924,7 @@ pub enum Action {
     OverlayPick,
     PhraseSync,
     UpdateNow,
+    OutputMode(String),
     ProfileApply(Box<pulso_core::share::Profile>),
     Msg(String),
     MemorySave(bool),
@@ -1631,6 +1632,18 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
             for m in u.monitors {
                 if ui.selectable_label(u.p.output.monitor == m.name, &m.label).clicked() {
                     u.actions.push(Action::SetMonitor(m.name.clone()));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("sem projetor:").small().color(DIM));
+            for (m, n, tip) in [
+                ("flutuante", "miniatura por cima", "Janelinha sem borda sempre por cima (ex.: num canto do Rekordbox). Arraste clicando nela."),
+                ("janela", "janela", "Janela comum."),
+                ("escondida", "escondida", "Sem segunda janela: só o preview do painel. O visual e a gravação continuam em segundo plano."),
+            ] {
+                if ui.selectable_label(u.p.output.window_mode == m, n).on_hover_text(tip).clicked() {
+                    u.actions.push(Action::OutputMode(m.into()));
                 }
             }
         });

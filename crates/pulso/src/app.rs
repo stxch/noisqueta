@@ -201,6 +201,8 @@ pub struct App {
     mons: Vec<output::Mon>,
     handles: Vec<winit::monitor::MonitorHandle>,
     out_on: Option<String>,
+    /// Janela de saída escondida (sem projetor e modo "escondida").
+    out_hidden: bool,
     mon_check: Instant,
     dirty: bool,
     last_save: Instant,
@@ -346,6 +348,7 @@ impl App {
             mons: vec![],
             handles: vec![],
             out_on: None,
+            out_hidden: false,
             mon_check: now,
             dirty: false,
             last_save: now,
@@ -573,6 +576,8 @@ impl App {
     }
 
     fn render_size(&self, w: u32, h: u32) -> (u32, u32) {
+        // sem projetor (miniatura ou escondida): renderiza em 1080p, não no tamanho da janelinha
+        let (w, h) = if self.out_on.is_none() && self.p.output.window_mode != "janela" { (1920, 1080) } else { (w, h) };
         (((w as f32) * self.p.q).round().max(2.0) as u32, ((h as f32) * self.p.q).round().max(2.0) as u32)
     }
 
@@ -613,6 +618,9 @@ impl App {
             Some(m) => {
                 let name = m.name();
                 let s = m.size();
+                g.out.window.set_visible(true);
+                g.out.window.set_window_level(winit::window::WindowLevel::Normal);
+                g.out.window.set_decorations(true);
                 g.out.window.set_fullscreen(Some(Fullscreen::Borderless(Some(m))));
                 g.out.window.set_cursor_visible(false);
                 log::info!("saída em tela cheia em {name:?} ({}×{})", s.width, s.height);
@@ -628,11 +636,40 @@ impl App {
                     self.p.output.size = Some([s.width, s.height]);
                 }
                 self.out_on = name;
+                self.out_hidden = false;
             }
             None => {
                 g.out.window.set_fullscreen(None);
                 g.out.window.set_cursor_visible(true);
                 self.out_on = None;
+                use winit::window::WindowLevel;
+                match self.p.output.window_mode.as_str() {
+                    "escondida" => {
+                        g.out.window.set_visible(false);
+                        self.out_hidden = true;
+                    }
+                    "janela" => {
+                        g.out.window.set_visible(true);
+                        g.out.window.set_decorations(true);
+                        g.out.window.set_window_level(WindowLevel::Normal);
+                        let _ = g.out.window.request_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0));
+                        self.out_hidden = false;
+                    }
+                    _ => {
+                        // miniatura sempre por cima, no canto inferior direito da tela do painel
+                        g.out.window.set_visible(true);
+                        g.out.window.set_decorations(false);
+                        g.out.window.set_window_level(WindowLevel::AlwaysOnTop);
+                        let _ = g.out.window.request_inner_size(winit::dpi::LogicalSize::new(400.0, 225.0));
+                        if let Some(m) = g.ctrl.window.current_monitor() {
+                            let (ms, mp, sf) = (m.size(), m.position(), m.scale_factor());
+                            let (w, h) = ((400.0 * sf) as i32, (225.0 * sf) as i32);
+                            let pad = (24.0 * sf) as i32;
+                            g.out.window.set_outer_position(winit::dpi::PhysicalPosition::new(mp.x + ms.width as i32 - w - pad, mp.y + ms.height as i32 - h - pad * 3));
+                        }
+                        self.out_hidden = false;
+                    }
+                }
                 if self.p.output.fullscreen && self.handles.len() < 2 {
                     self.flash_msg("Só uma tela conectada: a saída fica em janela. Ligue o projetor (Win+P → Estender).");
                 }
@@ -1472,6 +1509,11 @@ impl App {
             }
             Action::SetAnalyze => self.analysis_start(),
             Action::PhraseSync => self.tr.phrase_sync(),
+            Action::OutputMode(m) => {
+                self.p.output.window_mode = m;
+                self.apply_output();
+                self.dirty = true;
+            }
             Action::UpdateNow => {
                 self.upd_reopen = true;
                 self.quit = true;
@@ -1908,7 +1950,7 @@ impl App {
             }
         }
         let t_acq = Instant::now();
-        let st = g.out.acquire(&device);
+        let st = if self.out_hidden { None } else { g.out.acquire(&device) };
         self.prof[1] += t_acq.elapsed().as_secs_f32() * 1000.0;
         if let Some(st) = &st {
             let view = st.texture.create_view(&Default::default());
@@ -2245,6 +2287,10 @@ impl ApplicationHandler for App {
             // só a janela do painel fecha o Pulso
             WindowEvent::CloseRequested if is_ctrl => self.shutdown(el),
             WindowEvent::Focused(f) if is_ctrl => self.ctrl_focused = *f,
+            // miniatura sem borda: arrasta clicando nela
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Left, .. } if !is_ctrl && self.out_on.is_none() => {
+                let _ = g.out.window.drag_window();
+            }
             WindowEvent::CloseRequested => {
                 if self.p.output.fullscreen {
                     self.toggle_fullscreen();
@@ -2295,8 +2341,8 @@ impl ApplicationHandler for App {
         }
         let Some(g) = self.gpu.as_ref() else { return };
         let s = g.out.window.inner_size();
-        if s.width == 0 || s.height == 0 {
-            // saída minimizada: continua rodando o painel sem girar a CPU à toa
+        if s.width == 0 || s.height == 0 || self.out_hidden {
+            // saída minimizada ou escondida: continua rodando o painel sem girar a CPU à toa
             self.frame();
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
         } else if self.p.output.max_fps > 0 {
