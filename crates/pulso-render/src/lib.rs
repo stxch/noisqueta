@@ -425,6 +425,16 @@ impl Renderer {
         self.has_media = true;
     }
 
+    /// Logo por cima do visual (PNG do DJ ou escudo), RGBA8.
+    pub fn set_overlay_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        self.safety.set_overlay(&self.device, &self.queue, &self.pre.view, w, h, rgba);
+    }
+
+    /// Tamanho do logo carregado ((0, 0) = nenhum).
+    pub fn overlay_size(&self) -> (u32, u32) {
+        self.safety.ov_size
+    }
+
     pub fn clear_media(&mut self) {
         self.has_media = false;
     }
@@ -661,7 +671,7 @@ mod tests {
                 let t = 100.0 * (limit + enabled as u8 as f32) + i as f32 / fps; // relógio novo por rodada
                 let on = (t * 8.0).fract() < 0.5;
                 let ou = OutUniforms { int: if on { 1.0 } else { 0.0 }, flash: if on { 1.0 } else { 0.0 }, ..Default::default() };
-                let f = Frame { theme: ThemeId::Xerox, tu: ThemeUniforms::default(), ou, tr: None, safety: SafetyFrame { t, limit, enabled, red_guard: true } };
+                let f = Frame { theme: ThemeId::Xerox, tu: ThemeUniforms::default(), ou, tr: None, safety: SafetyFrame { t, limit, enabled, red_guard: true, overlay: None } };
                 let mut enc = r.device().create_command_encoder(&Default::default());
                 r.render(&mut enc, &f);
                 r.queue().submit([enc.finish()]);

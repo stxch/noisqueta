@@ -262,6 +262,45 @@ fn energy_pick(ui: &mut egui::Ui, e: &mut u8) -> bool {
     false
 }
 
+/// Logo por cima do visual: nada, escudo NQT ou o PNG do DJ.
+fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Logo na tela", true, |ui| {
+        ui.horizontal(|ui| {
+            for (m, n) in [("nenhum", "nenhum"), ("escudo", "escudo NQT"), ("png", "meu logo (PNG)")] {
+                if ui.selectable_label(u.p.overlay.mode == m, n).clicked() {
+                    if m == "png" && u.p.overlay.png.is_empty() {
+                        u.actions.push(Action::OverlayPick);
+                    } else {
+                        u.p.overlay.mode = m.into();
+                        u.changed = true;
+                    }
+                }
+            }
+            if u.p.overlay.mode == "png" && ui.small_button("trocar arquivo").clicked() {
+                u.actions.push(Action::OverlayPick);
+            }
+        });
+        if u.p.overlay.mode == "nenhum" {
+            ui.label(RichText::new("Seu nome, a festa ou o coletivo no canto do telão e da gravação. Use PNG com fundo transparente.").small().color(DIM));
+            return;
+        }
+        ui.horizontal(|ui| {
+            for (c, n) in [("se", "↖"), ("sd", "↗"), ("centro", "centro"), ("ie", "↙"), ("id", "↘")] {
+                if ui.selectable_label(u.p.overlay.corner == c, n).clicked() {
+                    u.p.overlay.corner = c.into();
+                    u.changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("tamanho").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.overlay.size, 0.05..=0.5).show_value(false)).changed();
+            ui.label(RichText::new("opacidade").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.overlay.opacity, 0.1..=1.0).show_value(false)).changed();
+        });
+    });
+}
+
 /// Blocos do set: trechos com estilo e temas próprios, avançando na mão (N),
 /// pelo painel ou por tempo.
 fn blocks_section(ui: &mut egui::Ui, u: &mut UiCtx) {
@@ -723,6 +762,7 @@ pub enum Action {
     SetOrderReset,
     SetExport,
     SetAnalyze,
+    OverlayPick,
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),
@@ -1036,7 +1076,7 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 
 fn tab_of(title: &str) -> usize {
     match title {
-        "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
+        "Tema" | "Estilo do set" | "Transições" | "Blocos do set" | "Logo na tela" => 0,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,
@@ -1283,6 +1323,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
 
     style_section(ui, u);
     blocks_section(ui, u);
+    overlay_section(ui, u);
 
     // ---------- áudio ----------
     section(ui, "Fonte de áudio", true, |ui| {

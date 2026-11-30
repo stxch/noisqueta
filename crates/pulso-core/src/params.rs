@@ -215,6 +215,29 @@ pub struct Params {
     pub genre: String,
     /// Com a playlist do set, o perfil vem do gênero da faixa/playlist.
     pub genre_auto: bool,
+    /// Logo por cima do visual.
+    pub overlay: OverlayConfig,
+}
+
+/// Logo por cima do visual (projetor e gravação).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayConfig {
+    /// "nenhum", "escudo" ou "png".
+    pub mode: String,
+    /// PNG do DJ (com transparência).
+    pub png: String,
+    /// Canto: "se", "sd", "ie", "id" (superior/inferior, esquerdo/direito) ou "centro".
+    pub corner: String,
+    /// Altura do logo em fração da altura da tela.
+    pub size: f32,
+    pub opacity: f32,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self { mode: "nenhum".into(), png: String::new(), corner: "id".into(), size: 0.14, opacity: 0.85 }
+    }
 }
 
 /// Um trecho do set com estilo e temas próprios.
@@ -377,6 +400,7 @@ impl Default for Params {
             blocks: Default::default(),
             genre: String::new(),
             genre_auto: true,
+            overlay: Default::default(),
         }
     }
 }

@@ -35,11 +35,14 @@ pub struct SafetyFrame {
     pub limit: f32,
     pub enabled: bool,
     pub red_guard: bool,
+    /// Logo por cima: retângulo em pixels (x, y a partir do topo, largura,
+    /// altura) e opacidade.
+    pub overlay: Option<[f32; 5]>,
 }
 
 impl Default for SafetyFrame {
     fn default() -> Self {
-        Self { t: 0.0, limit: 3.0, enabled: true, red_guard: true }
+        Self { t: 0.0, limit: 3.0, enabled: true, red_guard: true, overlay: None }
     }
 }
 
@@ -50,6 +53,15 @@ struct Su {
     limit: f32,
     enabled: f32,
     red_guard: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Ov {
+    rect: [f32; 4],
+    opacity: f32,
+    on: f32,
+    pad: [f32; 2],
 }
 
 /// Tamanho do `St` do WGSL: 16 escalares + 2 × 16 tempos.
@@ -68,6 +80,11 @@ pub(crate) struct Safety {
     bg_m: wgpu::BindGroup,
     bg_s: wgpu::BindGroup,
     bg_a: wgpu::BindGroup,
+    ov_buf: wgpu::Buffer,
+    ov_view: wgpu::TextureView,
+    ov_samp: wgpu::Sampler,
+    /// Tamanho do logo carregado (0 = nenhum).
+    pub ov_size: (u32, u32),
 }
 
 fn tex_entry(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -103,7 +120,16 @@ impl Safety {
             "seg-estado-bgl",
             &[buf_entry(0, S::COMPUTE, B::Uniform), buf_entry(2, S::COMPUTE, B::Storage { read_only: true }), buf_entry(3, S::COMPUTE, B::Storage { read_only: false })],
         );
-        let lay_a = bgl("seg-aplicar-bgl", &[tex_entry(1, S::FRAGMENT), buf_entry(3, S::FRAGMENT, B::Storage { read_only: true })]);
+        let lay_a = bgl(
+            "seg-aplicar-bgl",
+            &[
+                buf_entry(0, S::FRAGMENT, B::Uniform),
+                tex_entry(1, S::FRAGMENT),
+                tex_entry(2, S::FRAGMENT),
+                buf_entry(3, S::FRAGMENT, B::Storage { read_only: true }),
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: S::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        );
         let pl = |l: &wgpu::BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[l], push_constant_ranges: &[] })
         };
@@ -153,8 +179,43 @@ impl Safety {
                 wgpu::BindGroupEntry { binding: 3, resource: st.as_entire_binding() },
             ],
         });
-        let (bg_m, bg_a) = Self::groups(device, &lay_m, &lay_a, &parts, &st, pre);
-        Self { measure, state, apply, lay_m, lay_a, parts, st, su, bg_m, bg_s, bg_a }
+        let ov_buf = buf("seg-logo", std::mem::size_of::<Ov>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let ov_samp = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("logo"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let ov_view = Self::ov_texture(device, None, 1, 1, &[0, 0, 0, 0]);
+        let (bg_m, bg_a) = Self::groups(device, &lay_m, &lay_a, &parts, &st, pre, &ov_buf, &ov_view, &ov_samp);
+        Self { measure, state, apply, lay_m, lay_a, parts, st, su, bg_m, bg_s, bg_a, ov_buf, ov_view, ov_samp, ov_size: (0, 0) }
+    }
+
+    fn ov_texture(device: &wgpu::Device, queue: Option<&wgpu::Queue>, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("logo"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if let Some(q) = queue {
+            q.write_texture(
+                tex.as_image_copy(),
+                rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: None },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
+        tex.create_view(&Default::default())
+    }
+
+    /// Troca o logo (RGBA8, linha 0 = topo). `pre` para refazer o bind group.
+    pub fn set_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pre: &wgpu::TextureView, w: u32, h: u32, rgba: &[u8]) {
+        if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        self.ov_view = Self::ov_texture(device, Some(queue), w, h, rgba);
+        self.ov_size = (w, h);
+        self.rebind(device, pre);
     }
 
     fn groups(
@@ -164,6 +225,9 @@ impl Safety {
         parts: &wgpu::Buffer,
         st: &wgpu::Buffer,
         pre: &wgpu::TextureView,
+        ov_buf: &wgpu::Buffer,
+        ov_view: &wgpu::TextureView,
+        ov_samp: &wgpu::Sampler,
     ) -> (wgpu::BindGroup, wgpu::BindGroup) {
         let m = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("seg-medir-bg"),
@@ -177,8 +241,11 @@ impl Safety {
             label: Some("seg-aplicar-bg"),
             layout: lay_a,
             entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ov_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(pre) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(ov_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: st.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(ov_samp) },
             ],
         });
         (m, a)
@@ -186,13 +253,18 @@ impl Safety {
 
     /// A textura `pre` foi recriada (mudança de resolução).
     pub fn rebind(&mut self, device: &wgpu::Device, pre: &wgpu::TextureView) {
-        (self.bg_m, self.bg_a) = Self::groups(device, &self.lay_m, &self.lay_a, &self.parts, &self.st, pre);
+        (self.bg_m, self.bg_a) = Self::groups(device, &self.lay_m, &self.lay_a, &self.parts, &self.st, pre, &self.ov_buf, &self.ov_view, &self.ov_samp);
     }
 
     /// Mede `pre`, decide e escreve em `out`.
     pub fn run(&self, enc: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, out: &wgpu::TextureView, f: &SafetyFrame) {
         let su = Su { t: f.t, limit: f.limit.max(1.0), enabled: f.enabled as u8 as f32, red_guard: f.red_guard as u8 as f32 };
         queue.write_buffer(&self.su, 0, bytemuck::bytes_of(&su));
+        let ov = match f.overlay {
+            Some([x, y, w, h, a]) if self.ov_size.0 > 0 => Ov { rect: [x, y, w.max(1.0), h.max(1.0)], opacity: a, on: 1.0, pad: [0.0; 2] },
+            _ => Ov { rect: [0.0, 0.0, 1.0, 1.0], opacity: 0.0, on: 0.0, pad: [0.0; 2] },
+        };
+        queue.write_buffer(&self.ov_buf, 0, bytemuck::bytes_of(&ov));
         {
             let mut c = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("seguranca"), timestamp_writes: None });
             c.set_pipeline(&self.measure);

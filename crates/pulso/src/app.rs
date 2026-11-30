@@ -270,6 +270,8 @@ pub struct App {
     auto_genre: &'static str,
     /// A GPU caiu (callback do wgpu); recriar no próximo ciclo.
     gpu_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// Logo já carregado na GPU (modo + arquivo), para recarregar só quando muda.
+    overlay_key: String,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -387,6 +389,7 @@ impl App {
             analysis_prog: (0, 0),
             auto_genre: "",
             gpu_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            overlay_key: String::new(),
         }
     }
 
@@ -481,6 +484,7 @@ impl App {
         self.gpu = None;
         self.thumbs.clear();
         self.qr = None;
+        self.overlay_key.clear();
         self.cam_force = true;
         self.media.reload();
         match self.init_gpu(el) {
@@ -490,6 +494,69 @@ impl App {
                 el.exit();
             }
         }
+    }
+
+    /// Carrega o logo na GPU quando o modo ou o arquivo mudam.
+    fn overlay_sync(&mut self) {
+        let o = &self.p.overlay;
+        let key = format!("{}|{}", o.mode, if o.mode == "png" { o.png.as_str() } else { "" });
+        if key == self.overlay_key {
+            return;
+        }
+        let Some(g) = self.gpu.as_mut() else { return };
+        self.overlay_key = key;
+        let img = match o.mode.as_str() {
+            "escudo" => image::load_from_memory(include_bytes!("../assets/icone-256.png")).ok(),
+            "png" if !o.png.is_empty() => match image::open(&o.png) {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    log::warn!("logo {}: {e}", o.png);
+                    None
+                }
+            },
+            _ => None,
+        };
+        match img {
+            Some(i) => {
+                let mut i = i.to_rgba8();
+                if o.mode == "escudo" {
+                    // o fundo preto do ícone some: só o escudo fica por cima
+                    for p in i.pixels_mut() {
+                        if p[0] < 24 && p[1] < 24 && p[2] < 24 {
+                            p[3] = 0;
+                        }
+                    }
+                }
+                let (w, h) = i.dimensions();
+                g.renderer.set_overlay_rgba(w, h, &i);
+            }
+            None => g.renderer.set_overlay_rgba(1, 1, &[0, 0, 0, 0]),
+        }
+    }
+
+    /// Retângulo do logo em pixels do quadro renderizado.
+    fn overlay_rect(&self) -> Option<[f32; 5]> {
+        let o = &self.p.overlay;
+        if o.mode == "nenhum" {
+            return None;
+        }
+        let g = self.gpu.as_ref()?;
+        let (ow, oh) = g.renderer.overlay_size();
+        if ow <= 1 {
+            return None;
+        }
+        let (rw, rh) = g.renderer.size();
+        let h = rh as f32 * o.size.clamp(0.04, 0.6);
+        let w = h * ow as f32 / oh as f32;
+        let m = rh as f32 * 0.03;
+        let (x, y) = match o.corner.as_str() {
+            "se" => (m, m),
+            "sd" => (rw as f32 - w - m, m),
+            "ie" => (m, rh as f32 - h - m),
+            "centro" => ((rw as f32 - w) * 0.5, (rh as f32 - h) * 0.5),
+            _ => (rw as f32 - w - m, rh as f32 - h - m),
+        };
+        Some([x, y, w, h, o.opacity.clamp(0.0, 1.0)])
     }
 
     fn render_size(&self, w: u32, h: u32) -> (u32, u32) {
@@ -1373,6 +1440,13 @@ impl App {
                 self.dirty = true;
             }
             Action::SetAnalyze => self.analysis_start(),
+            Action::OverlayPick => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Imagem com transparência", &["png", "webp"]).pick_file() {
+                    self.p.overlay.png = p.display().to_string();
+                    self.p.overlay.mode = "png".into();
+                    self.dirty = true;
+                }
+            }
             Action::SetExport => {
                 let ids = self.set_ids();
                 if let Some(lib) = &self.library {
@@ -1473,6 +1547,7 @@ impl App {
     fn frame(&mut self) {
         self.last_frame = Instant::now();
         self.analysis_poll();
+        self.overlay_sync();
         if !self.cams_started {
             self.start_cams();
         }
@@ -1682,7 +1757,7 @@ impl App {
             }
         }
         ou.black = ou.black.max(self.blackout);
-        let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true };
+        let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true, overlay: self.overlay_rect() };
         let mut tu = self.vis.theme_uniforms(&vs, tp, mirror, tb);
         crate::style::apply(&self.p.style, &mut tu, &mut ou);
         tu.zoom *= gp.intensity;
