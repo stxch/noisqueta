@@ -14,6 +14,9 @@ pub enum ThemeId {
     Vhs,
     Cyber,
     Found,
+    Pressao,
+    Reticula,
+    Fosforo,
 }
 
 impl ThemeId {
@@ -29,6 +32,9 @@ impl ThemeId {
             ThemeId::Vhs => "vhs",
             ThemeId::Cyber => "cyber",
             ThemeId::Found => "found",
+            ThemeId::Pressao => "pressao",
+            ThemeId::Reticula => "reticula",
+            ThemeId::Fosforo => "fosforo",
         }
     }
     pub fn from_key(k: &str) -> Option<Self> {
@@ -43,9 +49,9 @@ impl ThemeId {
     }
 }
 
-/// Ordem das teclas 1–9 e 0 (os 4 primeiros vêm do index.html; do 5 em diante,
-/// a família Câmera).
-pub const ORDER: [ThemeId; 10] = [
+/// Ordem dos temas: teclas 1–9 e 0 para os dez primeiros (os 4 primeiros vêm
+/// do index.html; 5–0 é a família Câmera); os seguintes só pelo painel.
+pub const ORDER: [ThemeId; 13] = [
     ThemeId::Xerox,
     ThemeId::Simas,
     ThemeId::Analog,
@@ -56,6 +62,9 @@ pub const ORDER: [ThemeId; 10] = [
     ThemeId::Vhs,
     ThemeId::Cyber,
     ThemeId::Found,
+    ThemeId::Pressao,
+    ThemeId::Reticula,
+    ThemeId::Fosforo,
 ];
 
 pub struct ThemeDef {
@@ -72,7 +81,7 @@ fn tp(cb: &str, cm: &str, ch: &str, zoom: f32, warp: f32, rgb: f32, glitch: f32,
     ThemeParams { c_b: cb.into(), c_m: cm.into(), c_h: ch.into(), zoom, warp, rgb, glitch, solar, mix, trail, spin, flash, kal, grain, contrast }
 }
 
-pub static THEMES: [ThemeDef; 10] = [
+pub static THEMES: [ThemeDef; 13] = [
     ThemeDef {
         id: ThemeId::Xerox,
         name: "Xerox",
@@ -152,6 +161,30 @@ pub static THEMES: [ThemeDef; 10] = [
         extra: "Tremida",
         desc: "Câmera na mão de alguém no meio da pista: tremida que cresce com a tensão, obturador rolando, foco que respira, REC piscando e tempo de gravação. A caixa congela um quadro por um instante.",
         d: || tp("#060807", "#4e5a52", "#dfe8e2", 0.7, 0.5, 0.6, 0.4, 0.3, 0.5, 0.15, 0.0, 0.03, 0.0, 0.0, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Pressao,
+        name: "Pressão",
+        genres: "dubstep, 140, grime, DnB",
+        extra: "Anéis da membrana",
+        desc: "Membrana de sound system: anéis concêntricos e massas escuras. O subgrave deforma a membrana, o kick dá um impulso que amortece, o médio ondula a superfície, a caixa racha em raios, o build-up contrai para o centro e o drop solta uma onda de pressão.",
+        d: || tp("#050505", "#6b4a1c", "#ffb347", 0.9, 0.6, 0.5, 0.4, 0.3, 0.85, 0.25, 0.0, 0.05, 0.0, 0.08, 0.2),
+    },
+    ThemeDef {
+        id: ThemeId::Reticula,
+        name: "Retícula",
+        genres: "grime, UKG, techno, qualquer",
+        extra: "Tamanho da célula",
+        desc: "Impressão offset e serigrafia: a imagem é refeita com pontos, linhas ou quadrados (a caixa troca o padrão). O grave engorda os pontos, o médio gira a retícula, o agudo muda a resolução, o build-up abstrai e o drop revela a imagem por trás.",
+        d: || tp("#060606", "#8a8a8a", "#f2f2f2", 0.8, 0.5, 0.6, 0.3, 0.3, 1.0, 0.1, 0.0, 0.04, 0.0, 0.0, 0.1),
+    },
+    ThemeDef {
+        id: ThemeId::Fosforo,
+        name: "Fósforo",
+        genres: "minimal, techno, garage",
+        extra: "Poucos níveis de brilho",
+        desc: "Monitor CRT monocromático: curvatura de tubo, linhas de varredura, máscara de fósforo e persistência. O grave entorta o tubo, o médio desloca o feixe, o agudo interfere nas linhas, a caixa perde o sincronismo, o kick engrossa o traço e o drop sincroniza de novo.",
+        d: || tp("#010603", "#1a7a2a", "#9dff8a", 0.8, 0.6, 0.6, 0.4, 0.3, 1.0, 0.4, 0.0, 0.04, 0.0, 0.0, 0.1),
     },
 ];
 

@@ -40,12 +40,17 @@ pub fn theme_source(t: ThemeId) -> Option<&'static str> {
         ThemeId::Vhs => Some(include_str!("shaders/vhs.wgsl")),
         ThemeId::Cyber => Some(include_str!("shaders/cyber.wgsl")),
         ThemeId::Found => Some(include_str!("shaders/found.wgsl")),
+        ThemeId::Pressao => Some(include_str!("shaders/pressao.wgsl")),
+        ThemeId::Reticula => Some(include_str!("shaders/reticula.wgsl")),
+        ThemeId::Fosforo => Some(include_str!("shaders/fosforo.wgsl")),
     }
 }
 
 /// Monta o shader completo de um tema: comum + cabeçalho + tema.
 pub fn theme_module_source(t: ThemeId) -> Option<String> {
-    let cam = if t.is_camera() { CAM_LIB } else { "" };
+    // a biblioteca (tensão, drop, duotone, carimbos) vale para os temas do nativo;
+    // os 4 do web ficam como no index.html
+    let cam = if matches!(t, ThemeId::Xerox | ThemeId::Simas | ThemeId::Analog | ThemeId::Psy) { "" } else { CAM_LIB };
     theme_source(t).map(|s| format!("{COMMON}\n{THEME_HEAD}\n{cam}\n{s}"))
 }
 
