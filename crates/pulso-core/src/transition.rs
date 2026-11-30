@@ -34,6 +34,9 @@ pub fn pairs(a: ThemeId, b: ThemeId) -> &'static [u8] {
         (Psy, Simas) => &[2, 4],
         (Analog, Psy) => &[5, 7],
         (Psy, Analog) => &[3, 8],
+        // Visão Noturna: grão, fita e TV de tubo, transições de câmera
+        (Noite, _) => &[1, 6, 3],
+        (_, Noite) => &[1, 3, 6],
         _ => &[0, 1, 3, 5],
     }
 }
@@ -215,7 +218,7 @@ impl Transitions {
             let (n, d) = TRN[self.mode as usize];
             format!("{n}: {d}")
         } else {
-            "Troque de tema pelos botões ou pelas teclas 1–4. Shift + número corta seco.".into()
+            "Troque de tema pelos botões ou pelas teclas 1–5. Shift + número corta seco.".into()
         }
     }
 }

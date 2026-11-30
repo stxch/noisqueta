@@ -8,6 +8,7 @@ pub enum ThemeId {
     Simas,
     Analog,
     Psy,
+    Noite,
 }
 
 impl ThemeId {
@@ -17,6 +18,7 @@ impl ThemeId {
             ThemeId::Simas => "simas",
             ThemeId::Analog => "analog",
             ThemeId::Psy => "psy",
+            ThemeId::Noite => "noite",
         }
     }
     pub fn from_key(k: &str) -> Option<Self> {
@@ -27,8 +29,8 @@ impl ThemeId {
     }
 }
 
-/// Ordem das teclas 1–4.
-pub const ORDER: [ThemeId; 4] = [ThemeId::Xerox, ThemeId::Simas, ThemeId::Analog, ThemeId::Psy];
+/// Ordem das teclas 1–5 (os 4 primeiros vêm do index.html).
+pub const ORDER: [ThemeId; 5] = [ThemeId::Xerox, ThemeId::Simas, ThemeId::Analog, ThemeId::Psy, ThemeId::Noite];
 
 pub struct ThemeDef {
     pub id: ThemeId,
@@ -44,7 +46,7 @@ fn tp(cb: &str, cm: &str, ch: &str, zoom: f32, warp: f32, rgb: f32, glitch: f32,
     ThemeParams { c_b: cb.into(), c_m: cm.into(), c_h: ch.into(), zoom, warp, rgb, glitch, solar, mix, trail, spin, flash, kal, grain, contrast }
 }
 
-pub static THEMES: [ThemeDef; 4] = [
+pub static THEMES: [ThemeDef; 5] = [
     ThemeDef {
         id: ThemeId::Xerox,
         name: "Xerox",
@@ -76,6 +78,14 @@ pub static THEMES: [ThemeDef; 4] = [
         extra: "Ciclo de cores ácido",
         desc: "Grave: zoom e pulso. Médio: ondas líquidas e troca de cor. Agudo: separação RGB e glitch. Sombras, meios-tons e brilhos ganham a cor de cada faixa.",
         d: || tp("#ff2bd6", "#ffc21f", "#22e6ff", 0.8, 0.7, 0.6, 0.25, 0.35, 0.6, 0.5, 0.3, 0.25, 0.0, 0.0, 0.0),
+    },
+    ThemeDef {
+        id: ThemeId::Noite,
+        name: "Visão Noturna",
+        genres: "qualquer, com câmera no set (minimal, 140, UKG, techno)",
+        extra: "Tamanho do grão",
+        desc: "Câmera de visão noturna sobre a imagem real do set: duotone lilás no preto esverdeado, grão de sensor pesado e luzes estourando, sem distorcer a cena. Grave e kick: a exposição abre e o brilho espalha. Médio: o ponto de corte do preto. Agudo: o grão ferve. Caixa: perda de sinal curta. Melhor com a webcam ou um vídeo do set como mídia.",
+        d: || tp("#0a120c", "#6e4f7a", "#ecc8f2", 0.8, 0.5, 0.8, 0.35, 0.3, 1.0, 0.35, 0.0, 0.06, 0.0, 0.1, 0.15),
     },
 ];
 

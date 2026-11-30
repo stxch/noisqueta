@@ -943,7 +943,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 
     ui.separator();
-    ui.label(RichText::new("Atalhos: H painel · F tela cheia · ← → mídia · 1–4 temas (Shift = corte seco) · K caleidoscópio · W webcam").small().color(DIM));
+    ui.label(RichText::new("Atalhos: H painel · F tela cheia · ← → mídia · 1–5 temas (Shift = corte seco) · K caleidoscópio · W webcam · B blackout · P pânico · T travar").small().color(DIM));
     ui.label(RichText::new("Flash e strobo podem incomodar pessoas fotossensíveis; o flash tem limite e o strobo fica em no máximo 8 Hz.").small().color(DIM));
     ui.add_space(12.0);
 }

@@ -33,6 +33,7 @@ pub fn theme_source(t: ThemeId) -> Option<&'static str> {
         ThemeId::Simas => Some(include_str!("shaders/simas.wgsl")),
         ThemeId::Analog => Some(include_str!("shaders/analog.wgsl")),
         ThemeId::Psy => Some(include_str!("shaders/psy.wgsl")),
+        ThemeId::Noite => Some(include_str!("shaders/noite.wgsl")),
     }
 }
 

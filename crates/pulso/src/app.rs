@@ -952,6 +952,7 @@ impl App {
             KeyCode::Digit2 => Some(1),
             KeyCode::Digit3 => Some(2),
             KeyCode::Digit4 => Some(3),
+            KeyCode::Digit5 => Some(4),
             _ => None,
         };
         if let Some(i) = digit {

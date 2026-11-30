@@ -30,7 +30,7 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
 
 | Tecla | Ação |
 |---|---|
-| 1–4 | Temas (com transição; Shift = corte seco) |
+| 1–5 | Temas (com transição; Shift = corte seco) |
 | ← → / espaço | Mídia anterior / próxima |
 | W | Webcam |
 | K | Caleidoscópio liga/desliga |
