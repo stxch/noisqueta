@@ -254,6 +254,11 @@ pub struct App {
     /// Momentos anotados na gravação (para os cortes curtos).
     rec_events: Vec<crate::clips::Event>,
     last_tension_hi: bool,
+    /// Biblioteca do Rekordbox (XML) e faixas já tocadas nesta sessão.
+    library: Option<pulso_core::library::Library>,
+    played: Vec<String>,
+    /// Faixas cujo arquivo não está no disco (calculado ao importar).
+    missing: std::collections::HashSet<String>,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -362,6 +367,9 @@ impl App {
             cams_started: false,
             rec_events: Vec::new(),
             last_tension_hi: false,
+            library: None,
+            played: Vec::new(),
+            missing: Default::default(),
         }
     }
 
@@ -576,6 +584,11 @@ impl App {
     /// Pedidos da FLX4 (o que o `act`/`onPad` do web fazia fora do módulo MIDI).
     fn handle_effect(&mut self, e: Effect) {
         match e {
+            // com uma playlist do set ativa, LOAD/BROWSE apertado avançam a faixa
+            Effect::ThemeStep { step, .. } if !self.set_ids().is_empty() => {
+                let n = (self.p.set.cur as i64 + step as i64).max(0) as usize;
+                self.set_track(n);
+            }
             Effect::ThemeStep { step, instant } => self.set_theme(next_theme(self.p.theme_id(), step), instant),
             Effect::MediaStep(d) => self.media.step(d as i64),
             Effect::MediaSelect(i) => {
@@ -726,6 +739,10 @@ impl App {
     /// Reabre as webcams guardadas e o servidor do celular (uma vez, na abertura).
     fn start_cams(&mut self) {
         self.cams_started = true;
+        if !self.p.set.xml.is_empty() {
+            let x = self.p.set.xml.clone();
+            self.load_xml(&x, false);
+        }
         for (name, role) in self.p.cams.webcams.clone() {
             if let Err(e) = self.rig.add_webcam(&name, role) {
                 log::warn!("webcam {name}: {e:#}");
@@ -734,6 +751,58 @@ impl App {
         if self.p.cams.phone {
             self.phone_start();
         }
+    }
+
+    fn load_xml(&mut self, path: &str, announce: bool) {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| pulso_core::library::parse_rekordbox_xml(&s)) {
+            Ok(lib) => {
+                if announce {
+                    self.flash_msg(format!("Rekordbox: {} faixas, {} playlists. Escolha a playlist do set.", lib.tracks.len(), lib.playlists.len()));
+                }
+                self.missing = lib.tracks.values().filter(|t| !t.location.is_empty() && !std::path::Path::new(&t.location).exists()).map(|t| t.id.clone()).collect();
+                self.library = Some(lib);
+                self.p.set.xml = path.to_string();
+                self.dirty = true;
+            }
+            Err(e) => self.flash_msg(format!("Não consegui ler o XML do Rekordbox: {e}")),
+        }
+    }
+
+    /// Faixas da playlist ativa.
+    fn set_ids(&self) -> Vec<String> {
+        let Some(lib) = &self.library else { return vec![] };
+        lib.playlists.iter().find(|p| p.name == self.p.set.playlist).map(|p| p.tracks.clone()).unwrap_or_default()
+    }
+
+    /// Vai para a faixa `i` da playlist: aplica o tema e a energia que o DJ
+    /// definiu (faixa > playlist) e marca como tocada.
+    fn set_track(&mut self, i: usize) {
+        let ids = self.set_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let i = i.min(ids.len() - 1);
+        self.p.set.cur = i;
+        let id = ids[i].clone();
+        if !self.played.contains(&id) {
+            self.played.push(id.clone());
+        }
+        let pref = pulso_core::library::pref_of(&id, &self.p.set.tracks, self.p.set.playlists.get(&self.p.set.playlist));
+        if let Some(t) = ThemeId::from_key(&pref.theme) {
+            if t != self.p.theme_id() {
+                self.set_theme(t, false);
+            }
+        }
+        if pref.energy > 0 {
+            // energia orienta peso e densidade, não brilho
+            let e = pref.energy as f32;
+            self.p.style.intensity = 0.55 + e * 0.095;
+            self.p.style.density = 0.6 + e * 0.07;
+        }
+        if let Some(t) = self.library.as_ref().and_then(|l| l.tracks.get(&id)) {
+            self.flash_msg(format!("Tocando: {} — {}", t.name, t.artist));
+        }
+        self.dirty = true;
     }
 
     fn phone_start(&mut self) {
@@ -1061,6 +1130,31 @@ impl App {
             }
             Action::CamCut(i) => self.cam_cut(i),
             Action::PhoneStart => self.phone_start(),
+            Action::SetImport => {
+                if let Some(p) = rfd::FileDialog::new().add_filter("XML do Rekordbox", &["xml"]).pick_file() {
+                    self.load_xml(&p.display().to_string(), true);
+                }
+            }
+            Action::SetPlaylist(name) => {
+                self.p.set.playlist = name;
+                self.p.set.cur = 0;
+                self.played.clear();
+                self.dirty = true;
+            }
+            Action::SetTrack(i) => self.set_track(i),
+            Action::SetPref(id, pref) => {
+                if pref == pulso_core::library::Pref::default() {
+                    self.p.set.tracks.remove(&id);
+                } else {
+                    self.p.set.tracks.insert(id, pref);
+                }
+                self.dirty = true;
+            }
+            Action::SetPlaylistPref(pref) => {
+                let k = self.p.set.playlist.clone();
+                self.p.set.playlists.insert(k, pref);
+                self.dirty = true;
+            }
             Action::MidiRescan => self.midi.scan(true),
             Action::MidiExport => self.export_flx(),
             Action::MidiImport => self.import_flx_dialog(),
@@ -1517,6 +1611,52 @@ impl App {
                 }
             }
         }
+        let set_ui = {
+            use pulso_core::library::{pref_of, suggest};
+            let ids = if self.library.is_some() {
+                self.library.as_ref().and_then(|l| l.playlists.iter().find(|p| p.name == self.p.set.playlist)).map(|p| p.tracks.clone()).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            let pl_pref = self.p.set.playlists.get(&self.p.set.playlist).cloned().unwrap_or_default();
+            let rows: Vec<ui::SetRow> = match &self.library {
+                Some(lib) => ids
+                    .iter()
+                    .filter_map(|id| lib.tracks.get(id))
+                    .map(|t| ui::SetRow {
+                        id: t.id.clone(),
+                        name: t.name.clone(),
+                        artist: t.artist.clone(),
+                        bpm: t.bpm,
+                        key: t.key.clone(),
+                        genre_rb: t.genre.clone(),
+                        pref: self.p.set.tracks.get(&t.id).cloned().unwrap_or_default(),
+                        missing: self.missing.contains(&t.id),
+                    })
+                    .collect(),
+                None => vec![],
+            };
+            let suggestions = match (&self.library, ids.get(self.p.set.cur)) {
+                (Some(lib), Some(cur)) => suggest(lib, cur, &ids, &self.played, &self.p.set.tracks, Some(&pl_pref))
+                    .into_iter()
+                    .map(|s| {
+                        let name = lib.tracks.get(&s.id).map(|t| format!("{} — {}", t.name, t.artist)).unwrap_or_default();
+                        (s.intent.label(), name, s.why, ids.iter().position(|x| *x == s.id))
+                    })
+                    .collect(),
+                _ => vec![],
+            };
+            let _ = pref_of;
+            ui::SetUi {
+                loaded: self.library.is_some(),
+                playlists: self.library.as_ref().map(|l| l.playlists.iter().map(|p| p.name.clone()).collect()).unwrap_or_default(),
+                rows,
+                cur: self.p.set.cur,
+                played: self.played.clone(),
+                pl_pref,
+                suggestions,
+            }
+        };
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
         let mut u = UiCtx {
             p: &mut self.p,
@@ -1568,6 +1708,7 @@ impl App {
                 pulso_core::director::Moment::Drop => "drop",
                 pulso_core::director::Moment::Breakdown => "breakdown",
             },
+            set: set_ui,
         };
         let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
         let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);

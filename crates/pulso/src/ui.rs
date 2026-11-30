@@ -41,6 +41,126 @@ pub struct RecUi {
     pub folder: String,
 }
 
+/// Playlist do set: XML do Rekordbox, faixa atual, tema e energia por faixa,
+/// sugestões de próxima faixa.
+fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    use pulso_core::library::Pref;
+    let loaded = u.set.loaded;
+    section(ui, "Playlist do set", loaded, |ui| {
+        if !loaded {
+            ui.label(RichText::new("No Rekordbox: Arquivo → Exportar coleção em formato XML. Importe aqui para escolher tema e energia por faixa e receber sugestões da próxima. Só leitura: nada muda no Rekordbox.").small().color(DIM));
+        }
+        ui.horizontal(|ui| {
+            if ui.button(if loaded { "Reimportar XML" } else { "Importar XML do Rekordbox" }).clicked() {
+                u.actions.push(Action::SetImport);
+            }
+            if loaded {
+                let cur = if u.p.set.playlist.is_empty() { "escolha a playlist…".to_string() } else { u.p.set.playlist.clone() };
+                egui::ComboBox::from_id_salt("playlist").selected_text(cur).width(180.0).height(320.0).show_ui(ui, |ui| {
+                    for n in &u.set.playlists {
+                        if ui.selectable_label(*n == u.p.set.playlist, n).clicked() {
+                            u.actions.push(Action::SetPlaylist(n.clone()));
+                        }
+                    }
+                });
+            }
+        });
+        if u.set.rows.is_empty() {
+            return;
+        }
+        // padrão da playlist inteira
+        let mut pl = u.set.pl_pref.clone();
+        let mut pl_ch = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("padrão da playlist:").small().color(DIM));
+            pl_ch |= ui.add(egui::TextEdit::singleline(&mut pl.genre).hint_text("gênero").desired_width(80.0)).changed();
+            pl_ch |= theme_pick(ui, "pl-tema", &mut pl.theme);
+            pl_ch |= energy_pick(ui, &mut pl.energy);
+        });
+        if pl_ch {
+            u.actions.push(Action::SetPlaylistPref(pl));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("◀ faixa").clicked() && u.set.cur > 0 {
+                u.actions.push(Action::SetTrack(u.set.cur - 1));
+            }
+            if ui.button("próxima ▶").clicked() {
+                u.actions.push(Action::SetTrack(u.set.cur + 1));
+            }
+            ui.label(RichText::new("LOAD da FLX4 também avança").small().color(DIM));
+        });
+        if !u.set.suggestions.is_empty() {
+            ui.label(RichText::new("PRÓXIMA FAIXA").font(bebas(16.0)).color(LIL));
+            for (intent, name, why, idx) in &u.set.suggestions {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button(*intent).on_hover_text("ir para esta faixa").clicked() {
+                        if let Some(i) = idx {
+                            u.actions.push(Action::SetTrack(*i));
+                        }
+                    }
+                    ui.label(RichText::new(name).strong());
+                    ui.label(RichText::new(why).small().color(DIM));
+                });
+            }
+        }
+        egui::ScrollArea::vertical().id_salt("set-lista").max_height(240.0).show(ui, |ui| {
+            for (i, r) in u.set.rows.iter().enumerate() {
+                let cur = i == u.set.cur;
+                let played = u.set.played.contains(&r.id);
+                ui.horizontal(|ui| {
+                    let mark = if cur { "▶" } else if played { "·" } else { " " };
+                    let t = RichText::new(format!("{mark} {:>2} {}", i + 1, r.name)).color(if cur { Color32::WHITE } else if played { DIM } else { INK });
+                    if ui.add(egui::Label::new(if cur { t.strong() } else { t }).truncate().sense(egui::Sense::click())).on_hover_text(format!("{} — {}\nclique: tocar agora", r.name, r.artist)).clicked() {
+                        u.actions.push(Action::SetTrack(i));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    let key = pulso_core::library::camelot(&r.key).map(|(n, m)| format!("{n}{}", if m { "A" } else { "B" })).unwrap_or_else(|| "—".into());
+                    ui.label(RichText::new(format!("{:.0} BPM · {key}{}", r.bpm, if r.missing { " · arquivo ausente" } else { "" })).small().color(DIM));
+                    let mut p: Pref = r.pref.clone();
+                    let mut ch = false;
+                    let hint = if r.genre_rb.is_empty() { "gênero".to_string() } else { r.genre_rb.clone() };
+                    ch |= ui.add(egui::TextEdit::singleline(&mut p.genre).hint_text(hint).desired_width(70.0)).changed();
+                    ch |= theme_pick(ui, &format!("t{i}"), &mut p.theme);
+                    ch |= energy_pick(ui, &mut p.energy);
+                    if ch {
+                        u.actions.push(Action::SetPref(r.id.clone(), p));
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn theme_pick(ui: &mut egui::Ui, id: &str, key: &mut String) -> bool {
+    let mut ch = false;
+    let cur = ThemeId::from_key(key).map(|t| t.def().name).unwrap_or("tema");
+    egui::ComboBox::from_id_salt(id).selected_text(RichText::new(cur).small()).width(88.0).show_ui(ui, |ui| {
+        if ui.selectable_label(key.is_empty(), "(não muda)").clicked() {
+            key.clear();
+            ch = true;
+        }
+        for t in ORDER {
+            if ui.selectable_label(*key == t.key(), t.def().name).clicked() {
+                *key = t.key().to_string();
+                ch = true;
+            }
+        }
+    });
+    ch
+}
+
+fn energy_pick(ui: &mut egui::Ui, e: &mut u8) -> bool {
+    let mut v = *e as i32;
+    let r = ui.add(egui::DragValue::new(&mut v).range(0..=10).prefix("energia ").custom_formatter(|n, _| if n < 0.5 { "—".into() } else { format!("{n:.0}") }));
+    if r.changed() {
+        *e = v.clamp(0, 10) as u8;
+        return true;
+    }
+    false
+}
+
 /// Estilo do set: clima, paleta, velocidade, intensidade, densidade, flash.
 fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Estilo do set", true, |ui| {
@@ -419,6 +539,34 @@ pub enum Action {
     CamRole(usize, pulso_core::director::Role),
     CamCut(usize),
     PhoneStart,
+    SetImport,
+    SetPlaylist(String),
+    SetTrack(usize),
+    SetPref(String, pulso_core::library::Pref),
+    SetPlaylistPref(pulso_core::library::Pref),
+}
+
+/// Uma faixa da playlist do set, para o painel.
+pub struct SetRow {
+    pub id: String,
+    pub name: String,
+    pub artist: String,
+    pub bpm: f32,
+    pub key: String,
+    pub genre_rb: String,
+    pub pref: pulso_core::library::Pref,
+    pub missing: bool,
+}
+
+pub struct SetUi {
+    pub loaded: bool,
+    pub playlists: Vec<String>,
+    pub rows: Vec<SetRow>,
+    pub cur: usize,
+    pub played: Vec<String>,
+    pub pl_pref: pulso_core::library::Pref,
+    /// (intenção, faixa, porquê)
+    pub suggestions: Vec<(&'static str, String, String, Option<usize>)>,
 }
 
 /// Uma câmera do set, para o painel.
@@ -471,6 +619,7 @@ pub struct UiCtx<'a> {
     pub qr: Option<egui::TextureId>,
     /// Momento da música para a direção (Groove, Build-up…).
     pub moment: &'static str,
+    pub set: SetUi,
 }
 
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
@@ -793,6 +942,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     live_controls(ui, u);
     cams_section(ui, u);
     style_section(ui, u);
+    set_section(ui, u);
 
     // ---------- tema ----------
     section(ui, "Tema", true, |ui| {

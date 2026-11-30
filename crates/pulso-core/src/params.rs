@@ -205,6 +205,20 @@ pub struct Params {
     pub cams: CamsConfig,
     /// Estilo do set, por cima de qualquer tema.
     pub style: StyleConfig,
+    /// Playlist do set (XML do Rekordbox) e preferências do DJ.
+    pub set: SetConfig,
+}
+
+/// Playlist do set: de onde veio, qual está ativa, faixa atual e o que o DJ
+/// definiu (gênero, energia, tema) por faixa e por playlist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetConfig {
+    pub xml: String,
+    pub playlist: String,
+    pub cur: usize,
+    pub tracks: std::collections::HashMap<String, crate::library::Pref>,
+    pub playlists: std::collections::HashMap<String, crate::library::Pref>,
 }
 
 /// Estilo do set (ver `style.rs` no app): vale para todos os temas.
@@ -290,6 +304,7 @@ impl Default for Params {
             safety: Default::default(),
             cams: Default::default(),
             style: Default::default(),
+            set: Default::default(),
         }
     }
 }
