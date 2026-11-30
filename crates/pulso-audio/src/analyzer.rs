@@ -135,6 +135,86 @@ impl Spectrum {
     }
 }
 
+/// Detector de kick rápido, amostra a amostra, no grave filtrado (sem FFT).
+///
+/// O detector do web olha a faixa do grave na escala em dB do AnalyserNode,
+/// que satura em -30 dB: com baixo contínuo (dubstep, 140, DnB, techno com
+/// rumble) o grave já fica no teto e o kick quase não se destaca. Aqui o grave
+/// passa por dois passa-baixas de 130 Hz; um envelope rápido (ataque 1 ms)
+/// é comparado com a média lenta do próprio envelope. Atraso típico < 10 ms.
+pub struct KickDetector {
+    b: [f32; 5],
+    z: [[f32; 2]; 2],
+    fast: f32,
+    slow: f32,
+    peak: f32,
+    prev: f32,
+    a_att: f32,
+    a_rel: f32,
+    a_slow: f32,
+    a_peak: f32,
+    since: u32,
+    refractory: u32,
+    /// Kick acusado desde a última leitura.
+    pending: bool,
+}
+
+impl KickDetector {
+    pub fn new(sr: f32) -> Self {
+        // biquad passa-baixas (RBJ), 130 Hz, Q 0,707
+        let w = std::f32::consts::TAU * 130.0 / sr;
+        let (s, c) = w.sin_cos();
+        let alpha = s / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let a0 = 1.0 + alpha;
+        let b = [(1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0, -2.0 * c / a0, (1.0 - alpha) / a0];
+        let k = |tau: f32| 1.0 - (-1.0 / (tau * sr)).exp();
+        Self {
+            b,
+            z: [[0.0; 2]; 2],
+            fast: 0.0,
+            slow: 0.0,
+            peak: 0.0,
+            prev: 0.0,
+            a_att: k(0.001),
+            a_rel: k(0.04),
+            a_slow: k(0.3),
+            a_peak: k(4.0),
+            since: u32::MAX / 2,
+            refractory: (0.25 * sr) as u32,
+            pending: false,
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, x: f32) {
+        let mut v = x;
+        for z in &mut self.z {
+            // forma direta transposta II
+            let y = self.b[0] * v + z[0];
+            z[0] = self.b[1] * v - self.b[3] * y + z[1];
+            z[1] = self.b[2] * v - self.b[4] * y;
+            v = y;
+        }
+        let e = v.abs();
+        let a = if e > self.fast { self.a_att } else { self.a_rel };
+        self.fast += (e - self.fast) * a;
+        self.slow += (self.fast - self.slow) * self.a_slow;
+        self.peak = self.fast.max(self.peak + (self.fast - self.peak) * self.a_peak);
+        self.since = self.since.saturating_add(1);
+        let floor = (self.peak * 0.25).max(0.01);
+        if self.fast > self.slow * 1.5 && self.fast > floor && self.fast > self.prev && self.since > self.refractory {
+            self.since = 0;
+            self.pending = true;
+        }
+        self.prev = self.fast;
+    }
+
+    /// Devolve e limpa o "kick desde a última leitura".
+    pub fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 /// Estado do `analyze()`.
 pub struct Dsp {
     peak: [f32; 3],
@@ -173,12 +253,14 @@ impl Default for Dsp {
 impl Dsp {
     /// Um passo da análise com as bandas brutas `raw` (grave, médio, agudo, caixa).
     pub fn step(&mut self, raw: [f32; 4], dt: f32, t: f64, sens: [f32; 3]) {
-        self.step_with_power(raw, -1.0, dt, t, sens)
+        self.step_with_power(raw, -1.0, None, dt, t, sens)
     }
 
     /// Como `step`, com a potência linear do grave para o detector de drop
     /// (`bass_pow` < 0: sem espectro, como na demonstração, usa o grave bruto).
-    pub fn step_with_power(&mut self, raw: [f32; 4], bass_pow: f32, dt: f32, t: f64, sens: [f32; 3]) {
+    /// `kick`: veredito do `KickDetector` neste passo (None = detector antigo,
+    /// na escala em dB, como no web e na demonstração).
+    pub fn step_with_power(&mut self, raw: [f32; 4], bass_pow: f32, kick: Option<bool>, dt: f32, t: f64, sens: [f32; 3]) {
         let bass_pow = if bass_pow < 0.0 { (raw[0] * 0.03).powi(2) } else { bass_pow };
         let s = &mut self.sig;
         s.t = t;
@@ -201,7 +283,11 @@ impl Dsp {
         let beats_before = s.beat_count;
         let b = raw[0];
         self.avg_b += (b - self.avg_b) * (1.0 - (-dt / 0.45).exp());
-        if b > self.avg_b * 1.3 + 0.02 && b > 0.08 && b > self.prev_b && t - self.last_beat > 0.27 {
+        let hit = match kick {
+            Some(k) => k,
+            None => b > self.avg_b * 1.3 + 0.02 && b > 0.08 && b > self.prev_b,
+        };
+        if hit && t - self.last_beat > 0.24 {
             let iv = (t - self.last_beat) as f32;
             if iv > 0.28 && iv < 1.1 {
                 if self.n_int < 16 {
@@ -216,6 +302,12 @@ impl Dsp {
             s.last_beat_t = t;
             s.beat = 1.0;
             s.beat_count = s.beat_count.wrapping_add(1);
+            if kick.is_some() {
+                // o FFT só enxerga o kick ~20 ms depois (janela de 2048
+                // amostras); o detector rápido já dá o soco no grave agora
+                self.env[0] = self.env[0].max(0.85 * sens[0].min(1.5));
+                s.bass = self.env[0];
+            }
             if self.n_int >= 4 {
                 let mut tmp = [0f32; 16];
                 tmp[..self.n_int].copy_from_slice(&self.intervals[..self.n_int]);
@@ -278,13 +370,15 @@ mod tests {
     fn run(samples: impl Iterator<Item = f32>) -> (Spectrum, Dsp, Vec<Signals>) {
         let mut sp = Spectrum::new(SR);
         let mut dsp = Dsp::default();
+        let mut kd = KickDetector::new(SR);
         let mut hist = Vec::new();
         let dt = HOP as f32 / SR;
         let mut n = 0u64;
         for s in samples {
             n += 1;
+            kd.push(s);
             if sp.push(s) {
-                dsp.step_with_power(sp.raw4(), sp.bass_power(), dt, n as f64 / SR as f64, [1.0; 3]);
+                dsp.step_with_power(sp.raw4(), sp.bass_power(), Some(kd.take()), dt, n as f64 / SR as f64, [1.0; 3]);
                 hist.push(dsp.sig);
             }
         }
@@ -368,6 +462,47 @@ mod tests {
         let lat = (first.t - 1.0) * 1000.0;
         eprintln!("latência da detecção do kick: {lat:.1} ms");
         assert!(lat < 20.0, "latência da detecção {lat:.1} ms");
+    }
+
+    /// Kicks a 128 BPM em cima de um baixo contínuo e hats (música de verdade
+    /// nunca tem silêncio antes do kick): mede quanto depois do início de cada
+    /// kick a análise acusa a batida e quando o grave chega à metade do pico.
+    #[test]
+    fn latencia_com_baixo_continuo() {
+        let period = 60.0 / 128.0;
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let it = (0..(12.0 * SR) as usize).map(move |i| {
+            let t = i as f32 / SR;
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let noise = (rng >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+            let ph = t % period;
+            let kick = 0.7 * (-ph * 9.0).exp() * (std::f32::consts::TAU * (50.0 + 60.0 * (-ph * 30.0).exp()) * ph).sin();
+            let bass = 0.04 * (std::f32::consts::TAU * 65.0 * t).sin() * (0.6 + 0.4 * ((t / period * 2.0) % 1.0));
+            let hat = 0.12 * (-((t + period / 2.0) % period) * 40.0).exp() * noise;
+            kick + bass + hat
+        });
+        let (_, _, hist) = run(it);
+        let mut lats = Vec::new();
+        let mut env_lats = Vec::new();
+        for k in 8..24 {
+            let onset = k as f64 * period as f64;
+            let before = hist.iter().rev().find(|s| s.t < onset).map(|s| s.beat_count).unwrap_or(0);
+            if let Some(s) = hist.iter().find(|s| s.t >= onset && s.t < onset + 0.2 && s.beat_count != before) {
+                lats.push((s.t - onset) * 1000.0);
+            }
+            let win: Vec<_> = hist.iter().filter(|s| s.t >= onset && s.t < onset + period as f64 * 0.5).collect();
+            let peak = win.iter().map(|s| s.bass).fold(0.0f32, f32::max);
+            let base = hist.iter().filter(|s| s.t >= onset - 0.03 && s.t < onset).map(|s| s.bass).fold(f32::MAX, f32::min);
+            if let Some(s) = win.iter().find(|s| s.bass >= base + (peak - base) * 0.5) {
+                env_lats.push((s.t - onset) * 1000.0);
+            }
+        }
+        let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        eprintln!("kick: {} de 16 acusados, atraso médio {:.1} ms; grave a meio caminho: {:.1} ms", lats.len(), avg(&lats), avg(&env_lats));
+        assert!(lats.len() >= 14, "kicks acusados: {}", lats.len());
+        assert!(avg(&lats) < 25.0, "atraso do kick {:.1} ms", avg(&lats));
     }
 
     /// Faixa sintética: kick + hat, breakdown com riser e rolo de caixa, drop.

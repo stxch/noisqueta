@@ -10,7 +10,7 @@ pub mod analyzer;
 pub mod detect;
 pub mod drop;
 
-use analyzer::{demo_raw, Dsp, Spectrum, HOP};
+use analyzer::{demo_raw, Dsp, KickDetector, Spectrum, HOP};
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use pulso_core::Signals;
@@ -359,6 +359,7 @@ fn worker(
     let mut live: Option<Live> = None;
     let mut spec = Spectrum::new(48000.0);
     let mut dsp = Dsp::default();
+    let mut kick = KickDetector::new(48000.0);
     let mut rng = 0x9e3779b97f4a7c15u64;
     let mut retry_at: Option<Instant> = None;
     let t0 = Instant::now();
@@ -426,6 +427,7 @@ fn worker(
                         if (l.sr as f32 - spec.sample_rate).abs() > 0.5 {
                             spec = Spectrum::new(l.sr as f32);
                         }
+                        kick = KickDetector::new(l.sr as f32);
                         let label = match (kind, is_auto) {
                             (DeviceKind::Loopback, true) => format!("{name} (automático)"),
                             (DeviceKind::Loopback, false) => format!("{name} (loopback)"),
@@ -484,8 +486,9 @@ fn worker(
                         }
                         for &s in &chunk[..n] {
                             clock += 1.0 / l.sr as f64;
+                            kick.push(s);
                             if spec.push(s) {
-                                dsp.step_with_power(spec.raw4(), spec.bass_power(), dt, clock, sv);
+                                dsp.step_with_power(spec.raw4(), spec.bass_power(), Some(kick.take()), dt, clock, sv);
                             }
                         }
                         left -= n;
@@ -498,8 +501,9 @@ fn worker(
                         let n = (gap.as_secs_f64() * l.sr as f64) as usize;
                         for _ in 0..n.min(l.sr as usize) {
                             clock += 1.0 / l.sr as f64;
+                            kick.push(0.0);
                             if spec.push(0.0) {
-                                dsp.step_with_power(spec.raw4(), spec.bass_power(), dt, clock, sv);
+                                dsp.step_with_power(spec.raw4(), spec.bass_power(), Some(kick.take()), dt, clock, sv);
                             }
                         }
                         last_packet = Instant::now();
