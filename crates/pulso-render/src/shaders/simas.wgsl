@@ -1,4 +1,6 @@
-// Tema like simas: olho de peixe + mapa de calor (porte linha a linha do index.html).
+// Tema like simas: lente grande-angular + mapa de calor. Partiu do index.html;
+// no nativo a lente é mais suave (sem o olho de peixe forte) e sem os pixels
+// pretos de dropout (o rastro os arrastava em linhas pontilhadas).
 
 fn proc_(p: vec2f) -> vec3f {
   let n = noise(p * 2.2 + vec2f(u.t * 0.12, -u.t * 0.07)) * 0.7 + noise(p * 7.0 + u.t * 0.2) * 0.3;
@@ -15,8 +17,9 @@ fn heat(h: f32) -> vec3f {
 
 fn theme(uv: vec2f, p: vec2f) -> vec3f {
   let r = length(p);
-  let k = u.zoom * (0.9 + u.b * 1.3 + u.beat * 0.4);
-  var q = p * (1.0 + k * r * r) / (1.0 + k * 0.12);
+  // lente suave: barril leve que respira com o grave (antes: olho de peixe forte)
+  let k = u.zoom * (0.25 + u.b * 0.35 + u.beat * 0.15);
+  var q = p * (1.0 + k * r * r) / (1.0 + k * 0.25);
   q += vec2f(sin(q.y * 14.0 + u.t * 9.0), cos(q.x * 12.0 - u.t * 7.0)) * 0.03 * u.glitch * u.sn;
   q = rot(u.rot * 0.3) * q;
   q = kal(q);
@@ -42,10 +45,9 @@ fn theme(uv: vec2f, p: vec2f) -> vec3f {
   h = floor(h * L + 0.5) / L;
   var col = mix(c, heat(h), u.mix);
   col *= smoothstep(0.05, 0.22, h) * 0.8 + 0.2 * step(0.05, h);
-  let R = 0.72 + 0.05 * u.b * u.zoom;
-  let edge = 1.0 - smoothstep(R - 0.07, R, r * (u.res.y / u.res.y));
+  // vinheta larga e macia no lugar do círculo duro da lente
+  let edge = 1.0 - smoothstep(0.55, 1.05 + 0.05 * u.b * u.zoom, r);
   col = mix(col, max(col, fbk(uv, 0.985 - u.b * 0.01, 0.0) * 0.9), u.trail);
-  col *= mix(1.0, edge, 0.92);
-  col = mix(col, u.cb.rgb * 0.0, step(0.993 - u.h * u.rgb * 0.03, hash(gp * 1.7 + fract(u.t * 12.0))) * edge);
+  col *= mix(1.0, edge, 0.85);
   return col;
 }
