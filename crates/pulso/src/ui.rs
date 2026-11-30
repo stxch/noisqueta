@@ -53,6 +53,7 @@ pub enum Action {
     RefreshCameras,
     SetMonitor(String),
     ToggleFullscreen,
+    KeepAwake,
     QualityChanged,
 }
 
@@ -388,7 +389,21 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
             }
         });
     });
-    ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook.").small().color(DIM));
+    let saida = match u.out_monitor {
+        Some(m) => format!(
+            "Saída em tela cheia em {} · renderizando {}×{} ({:.0} fps)",
+            u.monitors.iter().find(|x| x.name.trim_start_matches(r"\\.\") == m).map(|x| x.label.as_str()).unwrap_or(m),
+            u.stats.render_w,
+            u.stats.render_h,
+            u.stats.fps
+        ),
+        None => format!("Saída em janela · renderizando {}×{}", u.stats.render_w, u.stats.render_h),
+    };
+    ui.label(RichText::new(saida).small().color(if u.out_monitor.is_some() { CH } else { DIM }));
+    if ui.checkbox(&mut u.p.output.keep_awake, "Não deixar o Windows apagar a tela durante o set").changed() {
+        u.actions.push(Action::KeepAwake);
+    }
+    ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook. Se o cabo cair, a saída volta para uma janela e retorna sozinha.").small().color(DIM));
 
     // ---------- Ableton Link ----------
     ui.separator();

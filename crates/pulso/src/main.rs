@@ -2,6 +2,7 @@
 //! Pulso: visuais reativos para sets de DJ (app nativo).
 
 mod app;
+mod output;
 mod snapshot;
 mod ui;
 mod vis;

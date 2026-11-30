@@ -74,12 +74,16 @@ pub struct AudioConfig {
 pub struct OutputConfig {
     /// Nome do monitor da saída (vazio = o primeiro que não é o do painel).
     pub monitor: String,
+    /// Resolução desse monitor, para reencontrá-lo se o Windows trocar o nome.
+    pub size: Option<[u32; 2]>,
     pub fullscreen: bool,
+    /// Impede o Windows de apagar a tela/suspender enquanto o Pulso está aberto.
+    pub keep_awake: bool,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self { monitor: String::new(), fullscreen: true }
+        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true }
     }
 }
 

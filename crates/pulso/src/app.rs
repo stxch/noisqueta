@@ -5,6 +5,7 @@
 //! O visual é renderizado uma vez por quadro na resolução da saída e copiado
 //! para a janela de saída e para o preview.
 
+use crate::output;
 use crate::ui::{self, Action, MonInfo, Stats, UiCtx};
 use crate::vis::Vis;
 use anyhow::{Context, Result};
@@ -189,6 +190,7 @@ pub struct App {
     stats: Stats,
     acc: (u32, f32, f32, Instant), // quadros, soma ms, pior ms, início da janela
     monitors: Vec<MonInfo>,
+    mons: Vec<output::Mon>,
     handles: Vec<winit::monitor::MonitorHandle>,
     out_on: Option<String>,
     mon_check: Instant,
@@ -255,6 +257,7 @@ impl App {
             stats: Stats::default(),
             acc: (0, 0.0, 0.0, now),
             monitors: vec![],
+            mons: vec![],
             handles: vec![],
             out_on: None,
             mon_check: now,
@@ -343,6 +346,7 @@ impl App {
         });
         self.refresh_monitors(el);
         self.apply_output();
+        output::keep_awake(self.p.output.keep_awake);
         Ok(())
     }
 
@@ -352,28 +356,32 @@ impl App {
 
     fn refresh_monitors(&mut self, el: &ActiveEventLoop) {
         self.handles = el.available_monitors().collect();
-        self.monitors = self
+        self.mons = self
             .handles
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let name = m.name().unwrap_or_else(|| format!("tela {}", i + 1));
                 let s = m.size();
-                let hz = m.refresh_rate_millihertz().map(|r| format!(" @ {:.0} Hz", r as f32 / 1000.0)).unwrap_or_default();
-                let short = name.trim_start_matches(r"\\.\");
-                MonInfo { label: format!("{short} · {}×{}{hz}", s.width, s.height), name }
+                let pos = m.position();
+                output::Mon {
+                    name: m.name().unwrap_or_else(|| format!("tela {}", i + 1)),
+                    w: s.width,
+                    h: s.height,
+                    hz: m.refresh_rate_millihertz().map(|r| (r as f32 / 1000.0).round() as u32).unwrap_or(0),
+                    x: pos.x,
+                    y: pos.y,
+                }
             })
             .collect();
+        self.monitors = self.mons.iter().map(|m| MonInfo { label: output::label(m), name: m.name.clone() }).collect();
     }
 
-    /// Monitor da saída: o escolhido, ou o primeiro que não é o do painel.
+    /// Monitor da saída (ver `output::choose`).
     fn output_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
         let g = self.gpu.as_ref()?;
-        if !self.p.output.monitor.is_empty() {
-            return self.handles.iter().find(|m| m.name().as_deref() == Some(self.p.output.monitor.as_str())).cloned();
-        }
-        let ctrl_mon = g.ctrl.window.current_monitor().and_then(|m| m.name());
-        self.handles.iter().find(|m| m.name() != ctrl_mon).cloned()
+        let ctrl = g.ctrl.window.current_monitor().and_then(|m| m.name());
+        let i = output::choose(&self.mons, &self.p.output.monitor, self.p.output.size, ctrl.as_deref())?;
+        self.handles.get(i).cloned()
     }
 
     fn apply_output(&mut self) {
@@ -382,9 +390,21 @@ impl App {
         match target {
             Some(m) => {
                 let name = m.name();
+                let s = m.size();
                 g.out.window.set_fullscreen(Some(Fullscreen::Borderless(Some(m))));
                 g.out.window.set_cursor_visible(false);
-                log::info!("saída em tela cheia em {name:?}");
+                log::info!("saída em tela cheia em {name:?} ({}×{})", s.width, s.height);
+                // se a tela foi reencontrada pela resolução, passa a valer o nome novo
+                if !self.p.output.monitor.is_empty() {
+                    if let Some(n) = &name {
+                        if *n != self.p.output.monitor {
+                            log::info!("monitor {} agora se chama {n}", self.p.output.monitor);
+                            self.p.output.monitor = n.clone();
+                            self.dirty = true;
+                        }
+                    }
+                    self.p.output.size = Some([s.width, s.height]);
+                }
                 self.out_on = name;
             }
             None => {
@@ -404,11 +424,10 @@ impl App {
             return;
         }
         self.mon_check = Instant::now();
-        let before: Vec<_> = self.monitors.iter().map(|m| m.name.clone()).collect();
+        let before = self.mons.clone();
         self.refresh_monitors(el);
-        let after: Vec<_> = self.monitors.iter().map(|m| m.name.clone()).collect();
-        if before != after {
-            log::info!("monitores mudaram: {after:?}");
+        if before != self.mons {
+            log::info!("monitores mudaram: {:?}", self.monitors.iter().map(|m| &m.label).collect::<Vec<_>>());
             let want = if self.p.output.fullscreen { self.output_monitor().and_then(|m| m.name()) } else { None };
             if want != self.out_on {
                 self.apply_output();
@@ -649,12 +668,17 @@ impl App {
             Action::Webcam(name) => self.webcam(name),
             Action::RefreshCameras => self.cameras = pulso_media::ffmpeg::list_cameras(),
             Action::SetMonitor(m) => {
+                self.p.output.size = self.mons.iter().find(|x| x.name == m).map(|x| [x.w, x.h]);
                 self.p.output.monitor = m;
                 self.p.output.fullscreen = true;
                 self.apply_output();
                 self.dirty = true;
             }
             Action::ToggleFullscreen => self.toggle_fullscreen(),
+            Action::KeepAwake => {
+                output::keep_awake(self.p.output.keep_awake);
+                self.dirty = true;
+            }
             Action::QualityChanged => self.dirty = true,
             Action::MidiRescan => self.midi.scan(true),
             Action::MidiExport => self.export_flx(),
@@ -1055,9 +1079,18 @@ impl ApplicationHandler for App {
             consumed = r.consumed;
         }
         match &event {
-            WindowEvent::CloseRequested => {
+            // fechar a janela de saída (Alt+F4 sem querer no projetor) não encerra o set:
+            // só a janela do painel fecha o Pulso
+            WindowEvent::CloseRequested if is_ctrl => {
                 self.p.save();
+                output::keep_awake(false);
                 el.exit();
+            }
+            WindowEvent::CloseRequested => {
+                if self.p.output.fullscreen {
+                    self.toggle_fullscreen();
+                }
+                self.flash_msg("A janela de saída não fecha sozinha: para sair do Pulso, feche o painel.");
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event: ev, .. } => {
