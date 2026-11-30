@@ -9,11 +9,13 @@
 //! quantização de 8 bits e os valores vão crus para a tela.
 
 pub mod rec;
+pub mod safety;
 pub mod uniforms;
 
 use pulso_core::ThemeId;
 use std::collections::HashMap;
 pub use rec::PipRect;
+pub use safety::SafetyFrame;
 pub use uniforms::{OutUniforms, ThemeUniforms, TrUniforms};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -138,6 +140,8 @@ pub struct Frame {
     pub tu: ThemeUniforms,
     pub ou: OutUniforms,
     pub tr: Option<TrFrame>,
+    /// Limitador de flash aplicado ao quadro pronto.
+    pub safety: SafetyFrame,
 }
 
 struct Layouts {
@@ -177,6 +181,9 @@ pub struct Renderer {
     /// alvos dos dois temas durante a transição (fbX do web)
     fbx: [Target; 2],
     final_: Target,
+    /// saída do passe final antes da camada de segurança
+    pre: Target,
+    safety: safety::Safety,
     media: Target,
     media_size: [f32; 2],
     has_media: bool,
@@ -262,6 +269,8 @@ impl Renderer {
             wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         );
         let (fb, fbx, final_) = Self::targets(&device, w, h);
+        let pre = target(&device, w, h, "pre-seguranca", wgpu::TextureUsages::empty());
+        let safety = safety::Safety::new(&device, &pre.view, FORMAT);
         let g = Self::groups(&device, &lay, &theme_ubuf, &out_ubuf, &tr_ubuf, &sampler, &fb, &fbx, &media, &final_);
         let mut r = Self {
             device,
@@ -282,6 +291,8 @@ impl Renderer {
             fb,
             fbx,
             final_,
+            pre,
+            safety,
             media,
             media_size: [1.0, 1.0],
             has_media: false,
@@ -375,6 +386,8 @@ impl Renderer {
         self.w = w;
         self.h = h;
         (self.fb, self.fbx, self.final_) = Self::targets(&self.device, w, h);
+        self.pre = target(&self.device, w, h, "pre-seguranca", wgpu::TextureUsages::empty());
+        self.safety.rebind(&self.device, &self.pre.view);
         self.rebuild_bind_groups();
         self.clear_feedback();
     }
@@ -442,7 +455,8 @@ impl Renderer {
         } else {
             draw(enc, &self.fb[dst].view, self.theme_pipe(f.theme), &self.g.theme[1][src], "tema");
         }
-        draw(enc, &self.final_.view, &self.out_pipe, &self.g.out[dst], "out");
+        draw(enc, &self.pre.view, &self.out_pipe, &self.g.out[dst], "out");
+        self.safety.run(enc, &self.queue, &self.final_.view, &f.safety);
         self.cur = src;
     }
 
@@ -503,9 +517,16 @@ pub fn instance() -> wgpu::Instance {
     wgpu::Instance::new(&desc)
 }
 
+/// `PULSO_GPU=integrada` força o vídeo integrado (para medir o modo Lite num
+/// notebook com duas placas); o padrão é a placa de alto desempenho.
+pub fn prefer_integrated() -> bool {
+    std::env::var("PULSO_GPU").is_ok_and(|v| v.eq_ignore_ascii_case("integrada"))
+}
+
 /// Pede o adaptador de alto desempenho; se o DX12 falhar, tenta os outros backends.
 pub fn request_adapter(surface: Option<&wgpu::Surface<'_>>, inst: &wgpu::Instance) -> anyhow::Result<wgpu::Adapter> {
-    let opts = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: surface };
+    let power_preference = if prefer_integrated() { wgpu::PowerPreference::LowPower } else { wgpu::PowerPreference::HighPerformance };
+    let opts = wgpu::RequestAdapterOptions { power_preference, force_fallback_adapter: false, compatible_surface: surface };
     Ok(pollster::block_on(inst.request_adapter(&opts))?)
 }
 
@@ -561,7 +582,7 @@ mod tests {
         r.rec_set_pip(16, 16, &pip);
         // tema Psicodélico com cores neutras repassa a mídia quase igual; o que
         // importa aqui é a conversão, então comparamos com o RGB do quadro final
-        let f = Frame { theme: ThemeId::Psy, tu: ThemeUniforms { mix: 0.0, ..Default::default() }, ou: OutUniforms::default(), tr: None };
+        let f = Frame { theme: ThemeId::Psy, tu: ThemeUniforms { mix: 0.0, ..Default::default() }, ou: OutUniforms::default(), tr: None, safety: SafetyFrame::default() };
         let mut enc = r.device().create_command_encoder(&Default::default());
         r.render(&mut enc, &f);
         assert!(r.rec_capture(&mut enc, 7, Some(PipRect { x: 224.0, y: 0.0, w: 32.0, h: 32.0 })));
@@ -605,5 +626,60 @@ mod tests {
         validate(blit_module_source(), "blit");
         validate(&transition_module_source(), "transition");
         validate(include_str!("shaders/nv12.wgsl"), "nv12");
+        validate(&safety::measure_source(), "seguranca-medir");
+        validate(&safety::state_source(), "seguranca-estado");
+        validate(&safety::apply_source(), "seguranca-aplicar");
+    }
+
+    /// Strobo de tela cheia a 8 Hz (preto ↔ branco): sem a camada de segurança
+    /// passam ~8 flashes por segundo; com ela, no máximo o limite (3 ou 2).
+    #[test]
+    fn limitador_segura_strobo_de_8hz() {
+        let Ok((device, queue, _)) = headless_device() else {
+            eprintln!("sem GPU: pulando");
+            return;
+        };
+        let (w, h) = (64u32, 36u32);
+        let mut r = Renderer::new(device, queue, w, h).unwrap();
+        let mut run = |enabled: bool, limit: f32| -> (usize, f32) {
+            let fps = 60.0;
+            let mut lums = Vec::new();
+            for i in 0..240 {
+                let t = 100.0 * (limit + enabled as u8 as f32) + i as f32 / fps; // relógio novo por rodada
+                let on = (t * 8.0).fract() < 0.5;
+                let ou = OutUniforms { int: if on { 1.0 } else { 0.0 }, flash: if on { 1.0 } else { 0.0 }, ..Default::default() };
+                let f = Frame { theme: ThemeId::Xerox, tu: ThemeUniforms::default(), ou, tr: None, safety: SafetyFrame { t, limit, enabled, red_guard: true } };
+                let mut enc = r.device().create_command_encoder(&Default::default());
+                r.render(&mut enc, &f);
+                r.queue().submit([enc.finish()]);
+                let px = r.read_final().unwrap();
+                let lin = |v: u8| {
+                    let c = v as f32 / 255.0;
+                    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+                };
+                let n = (w * h) as usize;
+                let mean = (0..n).map(|k| 0.2126 * lin(px[4 * k]) + 0.7152 * lin(px[4 * k + 1]) + 0.0722 * lin(px[4 * k + 2])).sum::<f32>() / n as f32;
+                lums.push((t, mean));
+            }
+            // conta transições (≥ 0,1 com o lado escuro < 0,8) e o pior segundo
+            let mut times = Vec::new();
+            let (mut e, mut dir) = (lums[0].1, -1.0f32);
+            for &(t, l) in &lums {
+                if dir <= 0.0 {
+                    if l - e >= 0.1 && e < 0.8 { times.push(t); dir = 1.0; e = l; } else { e = e.min(l); }
+                } else if e - l >= 0.1 && l < 0.8 { times.push(t); dir = -1.0; e = l; } else { e = e.max(l); }
+            }
+            let worst = times.iter().map(|&a| times.iter().filter(|&&b| b >= a && b - a < 1.0).count()).max().unwrap_or(0);
+            let max_l = lums.iter().map(|x| x.1).fold(0.0, f32::max);
+            (worst, max_l)
+        };
+        let (sem, max_sem) = run(false, 3.0);
+        assert!(sem >= 14, "sem limitador deveria piscar ~16 transições/s, deu {sem}");
+        assert!(max_sem > 0.5, "o flash deveria chegar perto do branco: {max_sem}");
+        let (padrao, _) = run(true, 3.0);
+        assert!(padrao <= 6, "padrão: {padrao} transições num segundo (> 3 flashes)");
+        let (rigido, _) = run(true, 2.0);
+        assert!(rigido <= 4, "Safe Mode: {rigido} transições num segundo (> 2 flashes)");
+        eprintln!("transições no pior segundo: sem {sem}, padrão {padrao}, Safe Mode {rigido}");
     }
 }

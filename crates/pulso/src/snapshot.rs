@@ -8,7 +8,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use pulso_core::{Params, Signals, ThemeId};
-use pulso_render::{headless_device, Frame, Renderer, TrFrame};
+use pulso_render::{headless_device, Frame, Renderer, SafetyFrame, TrFrame};
 
 pub struct Snap {
     pub theme: ThemeId,
@@ -189,7 +189,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }),
         }
     });
-    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false, 0.0), ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr };
+    let frame = Frame { theme: s.theme, tu: vis.theme_uniforms(&s.sig, &p, false, 0.0), ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
     let t0 = std::time::Instant::now();
     for _ in 0..s.frames.max(1) {

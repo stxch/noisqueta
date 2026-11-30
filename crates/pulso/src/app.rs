@@ -15,7 +15,7 @@ use pulso_core::transition::{next_theme, Transitions};
 use pulso_link::{Link, LinkInfo};
 use pulso_midi::{Controller, Effect, MidiIn};
 use pulso_core::{hex_rgb, Params, Signals, ThemeId, ORDER};
-use pulso_render::{Frame, Renderer, TrFrame};
+use pulso_render::{Frame, Renderer, SafetyFrame, TrFrame};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -227,6 +227,15 @@ pub struct App {
     msg_until: Instant,
     mods: ModifiersState,
     log_n: u32,
+    /// Blackout pedido (B ou Pânico) e o nível atual, que desliza em ~0,4 s.
+    blackout_on: bool,
+    blackout: f32,
+    /// HOLD: nada muda sozinho (troca automática de tema e de mídia, tema no
+    /// drop); a reação ao som continua.
+    hold: bool,
+    t0: Instant,
+    /// Início do último quadro (para o limite de fps).
+    last_frame: Instant,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -317,6 +326,11 @@ impl App {
             msg_until: now,
             mods: ModifiersState::empty(),
             log_n: 0,
+            blackout_on: false,
+            blackout: 0.0,
+            hold: false,
+            t0: Instant::now(),
+            last_frame: Instant::now(),
         }
     }
 
@@ -655,6 +669,29 @@ impl App {
         });
     }
 
+    fn set_blackout(&mut self, on: bool) {
+        self.blackout_on = on;
+        self.flash_msg(if on { "Blackout: tela escurecendo (B volta)." } else { "Blackout desligado." });
+    }
+
+    fn set_hold(&mut self, on: bool) {
+        self.hold = on;
+        self.flash_msg(if on { "Travado: nada muda sozinho; o visual continua reagindo (T destrava)." } else { "Destravado: trocas automáticas voltaram." });
+    }
+
+    /// Pânico: tela escura, Safe Mode ligado, trocas automáticas paradas e
+    /// efeitos da controladora zerados. B traz a imagem de volta.
+    fn panic(&mut self) {
+        self.blackout_on = true;
+        self.hold = true;
+        self.p.safety.safe_mode = true;
+        self.ctl.ms.boom = 0.0;
+        self.ctl.ms.hit = 0.0;
+        self.dirty = true;
+        log::warn!("PÂNICO acionado");
+        self.flash_msg("PÂNICO: tela escura, Safe Mode e trocas paradas. B traz a imagem de volta.");
+    }
+
     /// Build-up e drop detectados no áudio: a tensão fecha a imagem (como cortar o
     /// grave no EQ) e o drop explode; opcionalmente troca de tema com queima de flash.
     fn apply_drop(&mut self) {
@@ -672,7 +709,7 @@ impl App {
             self.ctl.beat_boost = 1.0;
             self.sig.beat = 1.0;
             log::info!("drop detectado ({})", self.sig.drops);
-            if d.theme_on_drop && !self.xf.active {
+            if d.theme_on_drop && !self.xf.active && !self.hold {
                 let next = next_theme(self.p.theme_id(), 1);
                 let saved = std::mem::replace(&mut self.p.tr_mode, "0".into()); // queima de flash
                 self.tr.start(&mut self.p, next, false, self.sig.bpm);
@@ -881,6 +918,9 @@ impl App {
                 self.dirty = true;
             }
             Action::QualityChanged => self.dirty = true,
+            Action::Blackout => self.set_blackout(!self.blackout_on),
+            Action::Panic => self.panic(),
+            Action::Hold => self.set_hold(!self.hold),
             Action::MidiRescan => self.midi.scan(true),
             Action::MidiExport => self.export_flx(),
             Action::MidiImport => self.import_flx_dialog(),
@@ -929,11 +969,15 @@ impl App {
             KeyCode::ArrowRight | KeyCode::Space => self.media.step(1),
             KeyCode::ArrowLeft => self.media.step(-1),
             KeyCode::KeyW => self.webcam(None),
+            KeyCode::KeyB => self.set_blackout(!self.blackout_on),
+            KeyCode::KeyP => self.panic(),
+            KeyCode::KeyT => self.set_hold(!self.hold),
             _ => {}
         }
     }
 
     fn frame(&mut self) {
+        self.last_frame = Instant::now();
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.05);
         self.last = now;
@@ -986,6 +1030,12 @@ impl App {
         self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
         self.apply_drop();
         let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale);
+        // HOLD: a troca automática fica parada (a transição pedida à mão continua)
+        let (tr_auto, media_auto) = (self.p.tr_auto, self.p.auto);
+        if self.hold {
+            self.p.tr_auto = 0;
+            self.p.auto = 0;
+        }
         if link_on {
             let bi = self.li.beat.floor() as i64;
             match self.last_link_beat {
@@ -1008,6 +1058,11 @@ impl App {
                 self.media.on_beat(self.p.auto);
             }
         }
+        self.p.tr_auto = tr_auto;
+        self.p.auto = media_auto;
+        let target = if self.blackout_on { 1.0 } else { 0.0 };
+        let step = dt / 0.4;
+        self.blackout = if self.blackout < target { (self.blackout + step).min(target) } else { (self.blackout - step).max(target) };
         self.tr.tick_link(dt, link_on.then_some(self.li.beat));
         if self.p.theme_id() != theme_before {
             self.dirty = true;
@@ -1074,7 +1129,21 @@ impl App {
                 ou.pad[1] = 1.0;
             }
         }
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, mirror, tb), ou, tr };
+        let safe = self.p.safety.safe_mode;
+        if safe {
+            // Safe Mode: flash e explosão bem mais fracos, sem strobo do Beat FX
+            ou.flash *= 0.35;
+            ou.boom *= 0.35;
+            if ou.p1 < 0.5 {
+                ou.a1 = 0.0;
+            }
+            if ou.p2 < 0.5 {
+                ou.a2 = 0.0;
+            }
+        }
+        ou.black = ou.black.max(self.blackout);
+        let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true };
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, mirror, tb), ou, tr, safety };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
@@ -1275,6 +1344,8 @@ impl App {
             gpu: &g.gpu_name,
             actions: Vec::new(),
             changed: false,
+            blackout: self.blackout_on,
+            hold: self.hold,
         };
         let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
         let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);
@@ -1418,6 +1489,15 @@ impl ApplicationHandler for App {
             // saída minimizada: continua rodando o painel sem girar a CPU à toa
             self.frame();
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
+        } else if self.p.output.max_fps > 0 {
+            // limite de fps: espera até a hora do próximo quadro
+            let next = self.last_frame + Duration::from_secs_f64(1.0 / self.p.output.max_fps as f64);
+            if Instant::now() + Duration::from_micros(500) >= next {
+                g.out.window.request_redraw();
+                el.set_control_flow(ControlFlow::Poll);
+            } else {
+                el.set_control_flow(ControlFlow::WaitUntil(next));
+            }
         } else {
             el.set_control_flow(ControlFlow::Poll);
             g.out.window.request_redraw();

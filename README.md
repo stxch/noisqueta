@@ -36,6 +36,13 @@ O executável fica em `C:\dev\pulso-target\release\pulso.exe`. Arquivos passados
 | K | Caleidoscópio liga/desliga |
 | F / Esc | Tela cheia no projetor / sair dela |
 | H | Esconder o painel |
+| B | Blackout (de novo volta a imagem) |
+| P | Pânico: tela escura, Safe Mode e trocas automáticas paradas |
+| T | Travar: nada muda sozinho, o visual continua reagindo |
+
+**Segurança visual:** o limitador de flash fica sempre ligado e segura a tela em até 3 flashes por segundo (2 no Safe Mode), inclusive de vídeos importados. Nenhum software garante segurança para pessoas fotossensíveis; evite strobo perto de quem pede.
+
+**Notebook com vídeo integrado:** use **Modo Lite** em *Saída* (qualidade média e até 60 fps). Para testar no vídeo integrado de um notebook com duas placas: `$env:PULSO_GPU='integrada'` antes de abrir.
 
 ## Gravação
 

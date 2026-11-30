@@ -41,6 +41,34 @@ pub struct RecUi {
     pub folder: String,
 }
 
+/// Controles de emergência do set: Blackout (B), Pânico (P), Travar (T) e Safe Mode.
+fn live_controls(ui: &mut egui::Ui, u: &mut UiCtx) {
+    ui.horizontal(|ui| {
+        let btn = |ui: &mut egui::Ui, txt: &str, on: bool, fill: Color32, tip: &str| {
+            let b = egui::Button::new(RichText::new(txt).strong().color(if on { Color32::BLACK } else { Color32::WHITE }))
+                .fill(if on { fill } else { Color32::from_white_alpha(14) })
+                .min_size(egui::vec2(84.0, 26.0));
+            ui.add(b).on_hover_text(tip).clicked()
+        };
+        if btn(ui, "Blackout (B)", u.blackout, Color32::from_rgb(0xe6, 0xe0, 0xf0), "Escurece a tela em 0,4 s; aperte de novo para voltar.") {
+            u.actions.push(Action::Blackout);
+        }
+        if btn(ui, "Pânico (P)", false, Color32::from_rgb(0xff, 0x33, 0x44), "Tela escura, Safe Mode ligado e trocas automáticas paradas. B traz a imagem de volta.") {
+            u.actions.push(Action::Panic);
+        }
+        if btn(ui, "Travar (T)", u.hold, CH, "Nada muda sozinho (tema, mídia, tema no drop); o visual continua reagindo ao som.") {
+            u.actions.push(Action::Hold);
+        }
+        if ui
+            .checkbox(&mut u.p.safety.safe_mode, "Safe Mode")
+            .on_hover_text("Até 2 flashes por segundo (em vez de 3), flash e explosão mais fracos, sem strobo. O limitador de flash fica sempre ligado.")
+            .changed()
+        {
+            u.changed = true;
+        }
+    });
+}
+
 fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     let r = &u.rec;
     let red = Color32::from_rgb(0xff, 0x33, 0x44);
@@ -203,6 +231,9 @@ pub enum Action {
     /// Abrir a pasta das gravações (com o arquivo selecionado, se houver).
     RecOpenFolder(Option<std::path::PathBuf>),
     QualityChanged,
+    Blackout,
+    Panic,
+    Hold,
 }
 
 pub struct UiCtx<'a> {
@@ -238,6 +269,9 @@ pub struct UiCtx<'a> {
     pub gpu: &'a str,
     pub actions: Vec<Action>,
     pub changed: bool,
+    /// Blackout pedido e HOLD (travado).
+    pub blackout: bool,
+    pub hold: bool,
 }
 
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
@@ -438,6 +472,15 @@ fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
             chip(ui, true, CM, format!("esperando o kick: {}", t.def().name));
         }
         chip(ui, true, Color32::from_rgb(0xe6, 0xe0, 0xf0), u.p.theme_id().def().name.to_string());
+        if u.blackout {
+            chip(ui, true, Color32::from_rgb(0xe6, 0xe0, 0xf0), "BLACKOUT".into());
+        }
+        if u.hold {
+            chip(ui, true, CH, "TRAVADO".into());
+        }
+        if u.p.safety.safe_mode {
+            chip(ui, true, Color32::from_rgb(0x6c, 0xf0, 0x9a), "SAFE MODE".into());
+        }
     });
 }
 
@@ -448,6 +491,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
     ui.add_space(4.0);
     rec_section(ui, u);
+    live_controls(ui, u);
 
     // ---------- tema ----------
     section(ui, "Tema", true, |ui| {
@@ -666,6 +710,24 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
                     }
                 }
             });
+            let fps_txt = |v: u32| if v == 0 { "fps da tela".to_string() } else { format!("até {v} fps") };
+            egui::ComboBox::from_id_salt("maxfps").selected_text(fps_txt(u.p.output.max_fps)).show_ui(ui, |ui| {
+                for v in [0u32, 60, 30] {
+                    if ui.selectable_label(u.p.output.max_fps == v, fps_txt(v)).clicked() {
+                        u.p.output.max_fps = v;
+                        u.changed = true;
+                    }
+                }
+            });
+            if ui
+                .button("Modo Lite")
+                .on_hover_text("Para notebooks com vídeo integrado: qualidade média e até 60 fps estáveis.")
+                .clicked()
+            {
+                u.p.q = 0.75;
+                u.p.output.max_fps = 60;
+                u.actions.push(Action::QualityChanged);
+            }
         });
         let saida = match u.out_monitor {
             Some(m) => format!(

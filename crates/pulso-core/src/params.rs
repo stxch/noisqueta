@@ -80,11 +80,14 @@ pub struct OutputConfig {
     pub fullscreen: bool,
     /// Impede o Windows de apagar a tela/suspender enquanto o Pulso está aberto.
     pub keep_awake: bool,
+    /// Limite de quadros por segundo da saída (0 = o da tela). 60 estável vale
+    /// mais que oscilar entre 60 e 144, e alivia notebooks com vídeo integrado.
+    pub max_fps: u32,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true }
+        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true, max_fps: 0 }
     }
 }
 
@@ -188,6 +191,16 @@ pub struct Params {
     pub rec: RecConfig,
     /// Presets por tema (ver `presets.rs`).
     pub presets: crate::presets::PresetMap,
+    /// Segurança visual (o limitador de flash está sempre ligado).
+    pub safety: SafetyConfig,
+}
+
+/// Safe Mode: 2 flashes por segundo em vez de 3, flash e explosão bem mais
+/// fracos e strobo do Beat FX desligado.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SafetyConfig {
+    pub safe_mode: bool,
 }
 
 impl Default for Params {
@@ -218,6 +231,7 @@ impl Default for Params {
             camera: None,
             rec: RecConfig::default(),
             presets: Default::default(),
+            safety: Default::default(),
         }
     }
 }
