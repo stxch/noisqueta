@@ -9,6 +9,7 @@ mod style;
 mod snapshot;
 mod ui;
 mod update;
+mod grab;
 mod vis;
 
 /// Optimus/PowerXpress: usar a GPU dedicada (exportados pelo build.rs).

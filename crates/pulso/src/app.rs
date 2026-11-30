@@ -282,6 +282,8 @@ pub struct App {
     /// Fechar para atualizar e reabrir.
     upd_reopen: bool,
     quit: bool,
+    /// Cópia pequena do visual para o preview no celular.
+    grab: Option<crate::grab::Grab>,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -406,6 +408,7 @@ impl App {
             upd: crate::update::start(p_auto_update),
             upd_reopen: false,
             quit: false,
+            grab: None,
         }
     }
 
@@ -500,6 +503,7 @@ impl App {
         self.gpu = None;
         self.thumbs.clear();
         self.qr = None;
+        self.grab = None;
         self.overlay_key.clear();
         self.cam_force = true;
         self.media.reload();
@@ -1956,11 +1960,20 @@ impl App {
             let view = st.texture.create_view(&Default::default());
             g.renderer.blit(&mut enc, &view, g.out.config.format);
         }
+        // preview no celular: só copia enquanto a página /ver estiver aberta
+        let want_view = self.rig.phones.as_ref().is_some_and(|p| p.preview_wanted());
+        if want_view {
+            let gr = self.grab.get_or_insert_with(|| crate::grab::Grab::new(g.renderer.device()));
+            gr.capture(&mut g.renderer, &mut enc);
+        }
         let t_sub = Instant::now();
         g.renderer.queue().submit([enc.finish()]);
         if let Some(st) = st {
             g.out.window.pre_present_notify();
             st.present();
+        }
+        if let (Some(gr), Some(ph)) = (self.grab.as_mut(), self.rig.phones.as_ref()) {
+            gr.after_submit(g.renderer.device(), |px| ph.set_preview(crate::grab::W, crate::grab::H, px));
         }
         // gravação: pede a leitura do que foi copiado e entrega o que já chegou
         g.renderer.rec_after_submit();

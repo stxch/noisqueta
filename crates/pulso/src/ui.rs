@@ -673,6 +673,14 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                         ui.label(RichText::new("1. Celular no mesmo Wi-Fi do notebook.\n2. Aponte a câmera para o QR (ou digite o endereço).\n3. Aceite o aviso de segurança uma vez (o certificado é do próprio NOISQUETA).\n4. Escolha o que o celular filma e toque em LIGAR.\nSe o Windows perguntar, libere o NOISQUETA na rede privada.").small().color(DIM));
                     });
                 });
+                ui.horizontal(|ui| {
+                    let ver = format!("{url}ver");
+                    ui.label(RichText::new("ver o visual no celular:").small().color(DIM));
+                    ui.label(RichText::new(&ver).monospace().color(CH));
+                    if ui.small_button("copiar").on_hover_text("Abra este endereço no celular (mesmo Wi-Fi) para usar como preview. Toque na tela para tela cheia.").clicked() {
+                        ui.ctx().copy_text(ver.clone());
+                    }
+                });
             }
             (None, _) => {
                 if ui.button("Ligar câmera do celular").on_hover_text("Abre uma página no Wi-Fi local para celulares virarem câmeras do set (sem instalar nada).").clicked() {

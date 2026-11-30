@@ -40,8 +40,30 @@ pub struct PhoneServer {
     phones: Phones,
     /// Gravações recebidas dos celulares (caminhos), para o painel mostrar.
     pub uploads: Arc<Mutex<Vec<PathBuf>>>,
+    /// Preview do visual para o celular (página /ver).
+    pub preview: Preview,
     _server: Arc<tiny_http::Server>,
 }
+
+/// Último quadro do visual (RGBA pequeno) e quando alguém pediu pela última vez.
+#[derive(Default)]
+pub struct PreviewState {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    pub seq: u64,
+    pub asked: Option<Instant>,
+    jpeg: (u64, Vec<u8>),
+}
+pub type Preview = Arc<Mutex<PreviewState>>;
+
+const VIEW: &str = r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOISQUETA · preview</title>
+<style>html,body{margin:0;background:#000;color:#bbb;font:14px system-ui;height:100%}img{width:100%;height:100%;object-fit:contain;display:block}#s{position:fixed;left:8px;top:6px;opacity:.6}</style></head>
+<body><img id="v" alt=""><div id="s">NOISQUETA · preview</div><script>
+const v=document.getElementById('v'),s=document.getElementById('s');let url=null;
+async function loop(){for(;;){try{const r=await fetch('/ver.jpg?t='+Date.now(),{cache:'no-store'});if(r.status===200){const b=await r.blob();const u=URL.createObjectURL(b);v.src=u;if(url)URL.revokeObjectURL(url);url=u;s.textContent='';}else{s.textContent='esperando o visual…';await new Promise(f=>setTimeout(f,500));}}catch(e){s.textContent='sem conexão…';await new Promise(f=>setTimeout(f,1000));}await new Promise(f=>setTimeout(f,80));}}
+loop();document.body.onclick=()=>document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
+</script></body></html>"#;
 
 /// IP desta máquina na rede local (o da rota padrão).
 pub fn lan_ip() -> Option<String> {
@@ -122,12 +144,13 @@ impl PhoneServer {
         let server = Arc::new(server);
         let phones: Phones = Arc::default();
         let uploads: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let preview: Preview = Arc::default();
         for k in 0..4 {
-            let (s, p, u, dir) = (server.clone(), phones.clone(), uploads.clone(), upload_dir.clone());
-            std::thread::Builder::new().name(format!("noisqueta-cam-{k}")).spawn(move || serve(s, p, u, dir))?;
+            let (s, p, u, dir, pv) = (server.clone(), phones.clone(), uploads.clone(), upload_dir.clone(), preview.clone());
+            std::thread::Builder::new().name(format!("noisqueta-cam-{k}")).spawn(move || serve(s, p, u, dir, pv))?;
         }
         log::info!("câmera do celular: https://{ip}:{PORT}/");
-        Ok(Self { url: format!("https://{ip}:{PORT}/"), phones, uploads, _server: server })
+        Ok(Self { url: format!("https://{ip}:{PORT}/"), phones, uploads, preview, _server: server })
     }
 
     /// Celulares que mandaram imagem nos últimos `secs` segundos.
@@ -154,12 +177,33 @@ impl PhoneServer {
         true
     }
 
+    /// Alguém está com a página /ver aberta (pediu quadro nos últimos 2 s).
+    pub fn preview_wanted(&self) -> bool {
+        self.preview.lock().ok().and_then(|p| p.asked).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+    }
+
+    /// Entrega um quadro novo do visual (RGBA, w × h).
+    pub fn set_preview(&self, w: u32, h: u32, rgba: &[u8]) {
+        if let Ok(mut p) = self.preview.lock() {
+            p.w = w;
+            p.h = h;
+            p.rgba.clear();
+            p.rgba.extend_from_slice(rgba);
+            p.seq += 1;
+        }
+    }
+
+    /// Endereço da página de preview.
+    pub fn preview_url(&self) -> String {
+        format!("{}ver", self.url)
+    }
+
     fn last_seen(&self, id: &str) -> Option<Instant> {
         self.phones.lock().ok()?.get(id)?.last
     }
 }
 
-fn serve(s: Arc<tiny_http::Server>, phones: Phones, uploads: Arc<Mutex<Vec<PathBuf>>>, dir: PathBuf) {
+fn serve(s: Arc<tiny_http::Server>, phones: Phones, uploads: Arc<Mutex<Vec<PathBuf>>>, dir: PathBuf, preview: Preview) {
     let html = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
     loop {
         let Ok(mut rq) = s.recv() else { return };
@@ -218,6 +262,38 @@ fn serve(s: Arc<tiny_http::Server>, phones: Phones, uploads: Arc<Mutex<Vec<PathB
                         log::warn!("gravação do celular: {e}");
                         500
                     }
+                }
+            }
+            (tiny_http::Method::Get, "/ver") => {
+                let _ = rq.respond(tiny_http::Response::from_string(VIEW).with_header(html.clone()));
+                continue;
+            }
+            (tiny_http::Method::Get, "/ver.jpg") => {
+                // JPEG feito na hora, uma vez por quadro novo (vários celulares dividem)
+                let jpg = preview.lock().ok().and_then(|mut p| {
+                    p.asked = Some(Instant::now());
+                    if p.rgba.is_empty() {
+                        return None;
+                    }
+                    if p.jpeg.0 != p.seq {
+                        let mut out = Vec::with_capacity(64 << 10);
+                        let rgb: Vec<u8> = p.rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+                        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70);
+                        if enc.encode(&rgb, p.w, p.h, image::ExtendedColorType::Rgb8).is_err() {
+                            return None;
+                        }
+                        p.jpeg = (p.seq, out);
+                    }
+                    Some(p.jpeg.1.clone())
+                });
+                match jpg {
+                    Some(b) => {
+                        let ct = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"image/jpeg"[..]).unwrap();
+                        let nc = tiny_http::Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap();
+                        let _ = rq.respond(tiny_http::Response::from_data(b).with_header(ct).with_header(nc));
+                        continue;
+                    }
+                    None => 204,
                 }
             }
             (tiny_http::Method::Get, "/ping") => 204,
