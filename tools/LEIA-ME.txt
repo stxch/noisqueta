@@ -1,59 +1,55 @@
-NOISQUETA (NQT) — visuais para sets de DJ, do underground para o underground
-=========================================
+NOISQUETA (NQT) — câmeras e visuais para o seu set virar conteúdo
+=================================================================
 
-Grave, médio, agudo e caixa comandando cor, forma e movimento. Funciona com a
-Pioneer DDJ-FLX4, o Ableton Link do Rekordbox, saída para projetor e gravação.
+O QUE É
+Você toca, o NOISQUETA filma e edita no ritmo: corta entre as suas câmeras
+(webcam, celular) no tempo 1 da música, abre no público no drop, põe o
+visual por cima e grava tudo, com cortes 9:16 prontos para postar.
 
-PRECISA
-- Windows 10 ou 11, 64 bits, com placa de vídeo que rode DirectX 12
-  (qualquer NVIDIA/AMD/Intel dos últimos anos). Com NVIDIA a gravação usa o
-  NVENC e quase não pesa.
-- Nada para instalar: é só extrair esta pasta inteira e abrir o NOISQUETA.exe.
-  (O ffmpeg.exe e o ffprobe.exe aqui dentro são para vídeo, webcam e gravação;
-  deixe-os ao lado do NOISQUETA.exe.)
+COMO USAR (3 PASSOS)
+1. Abra o NOISQUETA. No Rekordbox, ligue Preferências > Áudio > PC MASTER OUT.
+   O áudio é achado sozinho (a linha "sinal X%" mexe com a música).
+2. Aba CÂMERAS: adicione a webcam e/ou o celular (leia o QR com a câmera do
+   celular, mesma rede Wi-Fi). Dê um papel a cada uma: Principal (você),
+   Controladora (mãos), Público (pista), Secundária.
+3. Aperte REC. Ao parar, cada gravação ganha a sua pasta em Vídeos\NOISQUETA:
+   o vídeo completo, até 3 cortes 9:16 dos drops e uma legenda com hashtags.
 
-PRIMEIRA VEZ
-1. Rode o NOISQUETA-Setup (instala só para você, sem pedir administrador) ou
-   extraia o zip numa pasta qualquer (não rode de dentro do zip).
-2. Abra o NOISQUETA.exe. O Windows pode mostrar "O Windows protegeu o computador",
-   porque o programa não é assinado: clique em "Mais informações" e
-   "Executar assim mesmo".
-3. Se o Windows perguntar sobre o firewall, libere para REDE PRIVADA
-   (é o Ableton Link, para sincronizar com o Rekordbox).
-
-ÁUDIO
-- A fonte de áudio começa em "Automático": a NOISQUETA acha sozinho a saída do
-  Windows onde o Rekordbox está tocando. Sem o Rekordbox, usa a saída que
-  estiver com som (Spotify, YouTube, qualquer coisa serve para testar).
-- Com o Rekordbox + controladora: ligue em Preferências > Áudio o
-  "PC MASTER OUT" (saindo no alto-falante/fone do PC). Se o painel avisar
-  "Rekordbox aberto, mas sem saída no Windows", é isso que falta.
-- A linha "sinal X%" tem que se mexer com a música.
-
-PROJETOR / TV
-- Ligue no HDMI e deixe o Windows em "Estender" (tecla Windows + P).
-  A tela cheia vai sozinha para o projetor; o painel fica no notebook.
+DEIXE DO SEU JEITO
+- Quem entra quando (aba Câmeras): marque em que momento cada câmera pode
+  entrar (groove, build-up, drop, breakdown) e o ritmo dos cortes.
+- A câmera Principal nunca gira. Quer que as outras girem? Marque
+  "câmeras não principais podem girar".
+- Intensidade: aba Ao vivo > Estilo do set (clima, intensidade, flash) e
+  aba Pads e FX > força dos efeitos.
+- Efeitos: o knob MIC LEVEL da FLX4 escolhe o Beat FX visual. Nos pads,
+  marque o mesmo efeito que você pôs no Rekordbox (inclui os Release FX:
+  Echo, Backspin e Vinyl Brake, que agem ao soltar o pad).
+- Meu perfil (aba Ao vivo): salve tudo com um nome e carregue quando quiser.
+  "Copiar código do meu jeito" gera um texto NQT1:... para mandar no
+  Discord/WhatsApp; quem recebe cola em "Usar". Presets de tema também viram
+  código (botão direito no preset).
 
 ATALHOS
-  1-4            temas (Shift = corte seco)
-  setas / espaço mídia anterior / próxima
-  W              webcam
-  K              caleidoscópio
-  F / Esc        tela cheia no projetor / sair dela
-  H              esconder o painel
+  C        corta para a próxima câmera      T   travar (nada muda sozinho)
+  G        Phrase Sync (aperte no tempo 1)  B   blackout      P   pânico
+  F / Esc  tela cheia no projetor / sair    H   esconder o painel
+  1-0      temas (Shift = corte seco)       N   próximo bloco do set
 
-GRAVAÇÃO
-- Botão REC no topo do painel. Grava o visual + o som em Vídeos\NOISQUETA (.mp4).
+PROJETOR
+  HDMI + Windows em "Estender" (Windows + P). A tela cheia vai sozinha.
+
+PRIMEIRA VEZ
+- Instale pelo NOISQUETA-Setup (sem administrador) ou extraia o zip.
+- "O Windows protegeu o computador": clique em Mais informações > Executar
+  assim mesmo (o programa ainda não é assinado).
+- Firewall: libere para REDE PRIVADA (Ableton Link e câmera do celular).
 
 DEU PROBLEMA?
-- Mande o arquivo de log: aperte Windows + R, cole
-      %APPDATA%\NOISQUETA
-  e envie o noisqueta.log (é a última vez que o programa abriu; a anterior fica
-  em noisqueta.anterior.log). As configurações ficam no config.json da mesma pasta;
-  apagar ele volta tudo ao padrão.
+  Windows + R, cole %APPDATA%\NOISQUETA e mande o noisqueta.log.
+  Apagar o config.json volta tudo ao padrão.
 
 LICENÇAS
-- O NOISQUETA é software livre sob a GPL-3.0 ou posterior (LICENSE.md): você
-  pode usar, estudar e repassar; o código-fonte acompanha quem pedir.
-- Usa o Ableton Link (GPL-2.0 ou posterior) e vem com o ffmpeg LGPL (licença em
-  ffmpeg-LICENSE.txt). Demais componentes: AVISOS-DE-TERCEIROS.md.
+  Software livre sob GPL-3.0 ou posterior (LICENSE.md). Usa o Ableton Link
+  (GPL-2.0+) e vem com o ffmpeg LGPL (ffmpeg-LICENSE.txt). Demais
+  componentes: AVISOS-DE-TERCEIROS.md.
