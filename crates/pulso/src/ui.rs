@@ -172,6 +172,16 @@ fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             if ui.small_button("ordem do Rekordbox").clicked() {
                 u.actions.push(Action::SetOrderReset);
             }
+            match u.set.analysing {
+                Some((d, t)) => {
+                    ui.label(RichText::new(format!("analisando {d}/{t}…")).small().color(LIL));
+                }
+                None => {
+                    if ui.small_button("analisar playlist").on_hover_text("Mede energia e tom de cada arquivo (no seu computador, ~0,5 s por faixa). Entram como sugestão; o que você definir à mão vale mais.").clicked() {
+                        u.actions.push(Action::SetAnalyze);
+                    }
+                }
+            }
             if ui.small_button("exportar M3U8").on_hover_text("Salva a ordem como playlist para importar no Rekordbox (cria uma playlist nova; nada muda na coleção).").clicked() {
                 u.actions.push(Action::SetExport);
             }
@@ -203,7 +213,11 @@ fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(22.0);
-                    let key = pulso_core::library::camelot(&r.key).map(|(n, m)| format!("{n}{}", if m { "A" } else { "B" })).unwrap_or_else(|| "—".into());
+                    let key = match pulso_core::library::camelot(&r.key) {
+                        Some((n, m)) => format!("{n}{}", if m { "A" } else { "B" }),
+                        None => pulso_core::library::camelot(&r.auto_key).map(|(n, m)| format!("~{n}{}", if m { "A" } else { "B" })).unwrap_or_else(|| "—".into()),
+                    };
+                    let key = if r.auto_energy > 0 && r.pref.energy == 0 { format!("{key} · energia ~{}", r.auto_energy) } else { key };
                     ui.label(RichText::new(format!("{:.0} BPM · {key}{}", r.bpm, if r.missing { " · arquivo ausente" } else { "" })).small().color(DIM));
                     let mut p: Pref = r.pref.clone();
                     let mut ch = false;
@@ -692,6 +706,7 @@ pub enum Action {
     SetOrder(pulso_core::library::Curve),
     SetOrderReset,
     SetExport,
+    SetAnalyze,
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),
@@ -709,6 +724,9 @@ pub struct SetRow {
     pub genre_rb: String,
     pub pref: pulso_core::library::Pref,
     pub missing: bool,
+    /// Energia e tom estimados pela análise (0 / vazio = sem análise).
+    pub auto_energy: u8,
+    pub auto_key: String,
 }
 
 pub struct SetUi {
@@ -718,6 +736,8 @@ pub struct SetUi {
     pub cur: usize,
     pub played: Vec<String>,
     pub pl_pref: pulso_core::library::Pref,
+    /// Análise em andamento: (feitas, total).
+    pub analysing: Option<(usize, usize)>,
     /// (intenção, faixa, porquê)
     pub suggestions: Vec<(&'static str, String, String, Option<usize>)>,
 }

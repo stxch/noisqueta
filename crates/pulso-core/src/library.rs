@@ -32,6 +32,24 @@ pub struct Playlist {
 pub struct Library {
     pub tracks: HashMap<String, Track>,
     pub playlists: Vec<Playlist>,
+    /// Análise dos arquivos (energia 1–10 relativa à biblioteca, tom estimado).
+    pub auto: HashMap<String, (u8, String)>,
+}
+
+impl Library {
+    /// Tom da faixa: o do Rekordbox; sem ele, o estimado pela análise.
+    pub fn key_of(&self, id: &str) -> Option<(u8, bool)> {
+        let t = self.tracks.get(id)?;
+        camelot(&t.key).or_else(|| self.auto.get(id).and_then(|a| camelot(&a.1)))
+    }
+    /// Energia: a do DJ (faixa > playlist); sem ela, a da análise; senão 5.
+    pub fn energy(&self, id: &str, prefs: &HashMap<String, Pref>, pl: Option<&Pref>) -> f32 {
+        let e = pref_of(id, prefs, pl).energy;
+        if e > 0 {
+            return e as f32;
+        }
+        self.auto.get(id).map(|a| a.0 as f32).filter(|e| *e > 0.0).unwrap_or(5.0)
+    }
 }
 
 /// Preferências do DJ (por faixa ou por playlist).
@@ -240,8 +258,9 @@ pub fn pref_of<'a>(id: &str, track: &'a HashMap<String, Pref>, pl: Option<&'a Pr
 pub fn suggest(lib: &Library, cur: &str, cands: &[String], played: &[String], prefs: &HashMap<String, Pref>, pl: Option<&Pref>) -> Vec<Suggestion> {
     let Some(c) = lib.tracks.get(cur) else { return vec![] };
     let cp = pref_of(cur, prefs, pl);
-    let ce = if cp.energy == 0 { 5 } else { cp.energy } as f32;
-    let ck = camelot(&c.key);
+    let ce = lib.energy(cur, prefs, pl);
+    let ck = lib.key_of(cur);
+    let _ = c;
     let mut out = Vec::new();
     for intent in [Intent::Manter, Intent::Subir, Intent::Baixar] {
         let target = match intent {
@@ -256,10 +275,10 @@ pub fn suggest(lib: &Library, cur: &str, cands: &[String], played: &[String], pr
             }
             let Some(t) = lib.tracks.get(id) else { continue };
             let tp = pref_of(id, prefs, pl);
-            let te = if tp.energy == 0 { 5 } else { tp.energy } as f32;
+            let te = lib.energy(id, prefs, pl);
             let bd = bpm_diff(c.bpm, t.bpm);
             let s_bpm = (1.0 - bd / 0.08).clamp(0.0, 1.0);
-            let kd = match (ck, camelot(&t.key)) {
+            let kd = match (ck, lib.key_of(id)) {
                 (Some(a), Some(b)) => Some(key_dist(a, b)),
                 _ => None,
             };
@@ -331,20 +350,12 @@ impl Curve {
     }
 }
 
-fn energy_of(id: &str, prefs: &HashMap<String, Pref>, pl: Option<&Pref>) -> f32 {
-    let e = pref_of(id, prefs, pl).energy;
-    if e == 0 {
-        5.0
-    } else {
-        e as f32
-    }
-}
 
 /// Custo de tocar `b` depois de `a`: BPM (com metade/dobro) e tom.
 fn link_cost(lib: &Library, a: &str, b: &str) -> f32 {
     let (Some(ta), Some(tb)) = (lib.tracks.get(a), lib.tracks.get(b)) else { return 1.0 };
     let bpm = (bpm_diff(ta.bpm, tb.bpm) / 0.08).min(1.0);
-    let key = match (camelot(&ta.key), camelot(&tb.key)) {
+    let key = match (lib.key_of(a), lib.key_of(b)) {
         (Some(x), Some(y)) => match key_dist(x, y) {
             0 => 0.0,
             1 => 0.15,
@@ -362,7 +373,7 @@ fn order_cost(lib: &Library, ids: &[String], prefs: &HashMap<String, Pref>, pl: 
     let mut c = 0.0;
     for (i, id) in ids.iter().enumerate() {
         let x = i as f32 / n;
-        c += (energy_of(id, prefs, pl) - curve.target(x)).abs() / 9.0;
+        c += (lib.energy(id, prefs, pl) - curve.target(x)).abs() / 9.0;
         if i > 0 {
             c += link_cost(lib, &ids[i - 1], id);
         }
@@ -384,8 +395,8 @@ pub fn order(lib: &Library, ids: &[String], prefs: &HashMap<String, Pref>, pl: O
     // começa pela faixa mais perto da energia inicial
     let first = (0..left.len())
         .min_by(|&a, &b| {
-            let fa = (energy_of(&left[a], prefs, pl) - curve.target(0.0)).abs();
-            let fb = (energy_of(&left[b], prefs, pl) - curve.target(0.0)).abs();
+            let fa = (lib.energy(&left[a], prefs, pl) - curve.target(0.0)).abs();
+            let fb = (lib.energy(&left[b], prefs, pl) - curve.target(0.0)).abs();
             fa.total_cmp(&fb)
         })
         .unwrap_or(0);
@@ -395,8 +406,8 @@ pub fn order(lib: &Library, ids: &[String], prefs: &HashMap<String, Pref>, pl: O
         let prev = out.last().cloned().unwrap_or_default();
         let best = (0..left.len())
             .min_by(|&a, &b| {
-                let ca = link_cost(lib, &prev, &left[a]) + (energy_of(&left[a], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
-                let cb = link_cost(lib, &prev, &left[b]) + (energy_of(&left[b], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
+                let ca = link_cost(lib, &prev, &left[a]) + (lib.energy(&left[a], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
+                let cb = link_cost(lib, &prev, &left[b]) + (lib.energy(&left[b], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
                 ca.total_cmp(&cb)
             })
             .unwrap_or(0);

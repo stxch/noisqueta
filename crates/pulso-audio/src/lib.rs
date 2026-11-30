@@ -9,6 +9,7 @@
 pub mod analyzer;
 pub mod detect;
 pub mod drop;
+pub mod offline;
 
 use analyzer::{demo_raw, Dsp, KickDetector, Spectrum, HOP};
 use anyhow::{anyhow, Context, Result};

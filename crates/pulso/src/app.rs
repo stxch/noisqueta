@@ -261,6 +261,11 @@ pub struct App {
     missing: std::collections::HashSet<String>,
     /// Quando o bloco atual começou (avanço por tempo).
     block_at: Instant,
+    /// Análise dos arquivos: cache (id → bruta, tom, tamanho do arquivo) e
+    /// resultados chegando da thread de análise.
+    analysis: std::collections::HashMap<String, (f32, String, u64)>,
+    analysis_rx: Option<std::sync::mpsc::Receiver<(String, Option<(f32, String, u64)>)>>,
+    analysis_prog: (usize, usize),
 }
 
 fn source_of(p: &Params) -> Source {
@@ -373,6 +378,9 @@ impl App {
             played: Vec::new(),
             missing: Default::default(),
             block_at: Instant::now(),
+            analysis: Default::default(),
+            analysis_rx: None,
+            analysis_prog: (0, 0),
         }
     }
 
@@ -768,6 +776,103 @@ impl App {
         }
     }
 
+    fn analysis_path() -> std::path::PathBuf {
+        pulso_core::Params::config_path().with_file_name("analise.json")
+    }
+
+    /// Lê o cache da análise e põe na biblioteca (energia relativa à biblioteca).
+    fn analysis_load(&mut self) {
+        if let Ok(s) = std::fs::read_to_string(Self::analysis_path()) {
+            if let Ok(v) = serde_json::from_str::<std::collections::HashMap<String, (f32, String, u64)>>(&s) {
+                self.analysis = v;
+            }
+        }
+        self.analysis_apply();
+    }
+
+    fn analysis_apply(&mut self) {
+        let Some(lib) = self.library.as_mut() else { return };
+        let ids: Vec<&String> = self.analysis.keys().collect();
+        let raws: Vec<f32> = ids.iter().map(|k| self.analysis[*k].0).collect();
+        let es = pulso_audio::offline::relative_energy(&raws);
+        lib.auto = ids.iter().zip(es).map(|(k, e)| ((*k).clone(), (e, self.analysis[*k].1.clone()))).collect();
+    }
+
+    fn analysis_save(&self) {
+        if let Ok(s) = serde_json::to_string(&self.analysis) {
+            let _ = std::fs::write(Self::analysis_path(), s);
+        }
+    }
+
+    /// Analisa (em segundo plano, um arquivo por vez) as faixas da playlist que
+    /// ainda não têm análise ou cujo arquivo mudou.
+    fn analysis_start(&mut self) {
+        if self.analysis_rx.is_some() {
+            return;
+        }
+        let Some(lib) = &self.library else { return };
+        let todo: Vec<(String, String, u64, f32)> = self
+            .set_ids()
+            .into_iter()
+            .filter_map(|id| {
+                let t = lib.tracks.get(&id)?;
+                let size = std::fs::metadata(&t.location).ok()?.len();
+                match self.analysis.get(&id) {
+                    Some(c) if c.2 == size => None,
+                    _ => Some((id, t.location.clone(), size, t.bpm)),
+                }
+            })
+            .collect();
+        if todo.is_empty() {
+            self.flash_msg("Todas as faixas desta playlist já estão analisadas.");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.analysis_prog = (0, todo.len());
+        self.analysis_rx = Some(rx);
+        let _ = std::thread::Builder::new().name("noisqueta-analise".into()).spawn(move || {
+            for (id, loc, size, bpm) in todo {
+                let r = pulso_audio::offline::analyze_file(std::path::Path::new(&loc), 360.0).ok().map(|(m, key)| (m.raw(bpm), key, size));
+                if tx.send((id, r)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn analysis_poll(&mut self) {
+        let Some(rx) = &self.analysis_rx else { return };
+        let mut got = false;
+        let mut ended = false;
+        loop {
+            match rx.try_recv() {
+                Ok((id, r)) => {
+                    self.analysis_prog.0 += 1;
+                    if let Some(v) = r {
+                        self.analysis.insert(id, v);
+                    }
+                    got = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if got {
+            self.analysis_apply();
+            if self.analysis_prog.0 % 10 == 0 {
+                self.analysis_save();
+            }
+        }
+        if ended {
+            self.analysis_rx = None;
+            self.analysis_save();
+            self.flash_msg(format!("Análise pronta: {} faixas.", self.analysis_prog.0));
+        }
+    }
+
     fn load_xml(&mut self, path: &str, announce: bool) {
         match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| pulso_core::library::parse_rekordbox_xml(&s)) {
             Ok(lib) => {
@@ -776,6 +881,7 @@ impl App {
                 }
                 self.missing = lib.tracks.values().filter(|t| !t.location.is_empty() && !std::path::Path::new(&t.location).exists()).map(|t| t.id.clone()).collect();
                 self.library = Some(lib);
+                self.analysis_load();
                 self.p.set.xml = path.to_string();
                 self.dirty = true;
             }
@@ -1215,6 +1321,7 @@ impl App {
                 self.p.set.orders.remove(&k);
                 self.dirty = true;
             }
+            Action::SetAnalyze => self.analysis_start(),
             Action::SetExport => {
                 let ids = self.set_ids();
                 if let Some(lib) = &self.library {
@@ -1314,6 +1421,7 @@ impl App {
 
     fn frame(&mut self) {
         self.last_frame = Instant::now();
+        self.analysis_poll();
         if !self.cams_started {
             self.start_cams();
         }
@@ -1727,6 +1835,8 @@ impl App {
                         genre_rb: t.genre.clone(),
                         pref: self.p.set.tracks.get(&t.id).cloned().unwrap_or_default(),
                         missing: self.missing.contains(&t.id),
+                        auto_energy: lib.auto.get(&t.id).map(|a| a.0).unwrap_or(0),
+                        auto_key: lib.auto.get(&t.id).map(|a| a.1.clone()).unwrap_or_default(),
                     })
                     .collect(),
                 None => vec![],
@@ -1748,6 +1858,7 @@ impl App {
                 rows,
                 cur: self.p.set.cur,
                 played: self.played.clone(),
+                analysing: self.analysis_rx.as_ref().map(|_| self.analysis_prog),
                 pl_pref,
                 suggestions,
             }
