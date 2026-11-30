@@ -149,7 +149,7 @@ struct Gpu {
 }
 
 enum MediaMsg {
-    Image { name: String, w: u32, h: u32, rgba: Vec<u8> },
+    Item(pulso_media::Item),
     Error(String),
     /// Conteúdo de um `pulso-ddj-flx4.json` escolhido no diálogo.
     FlxImport(String),
@@ -196,7 +196,13 @@ pub struct App {
     last_save: Instant,
     media_tx: mpsc::Sender<MediaMsg>,
     media_rx: mpsc::Receiver<MediaMsg>,
-    media_name: Option<String>,
+    media: pulso_media::MediaList,
+    /// Miniaturas das mídias já enviadas ao egui (id da mídia -> textura).
+    thumbs: std::collections::HashMap<u64, egui::TextureHandle>,
+    cameras: Vec<String>,
+    ffmpeg_ok: bool,
+    /// Perfil por quadro (ms acumulados): mídia, espera da tela, envio, nº de quadros, painel.
+    prof: [f32; 5],
     show_panel: bool,
     msg: String,
     msg_until: Instant,
@@ -221,6 +227,11 @@ impl App {
         let now = Instant::now();
         let mut ctl = Controller::new();
         ctl.preset.load_learned(&p.flx["learned"]);
+        // arquivos na linha de comando (ou arrastados em cima do pulso.exe) entram na lista
+        let files: Vec<std::path::PathBuf> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).map(Into::into).collect();
+        if !files.is_empty() {
+            load_media(files, media_tx.clone());
+        }
         Self {
             gpu: None,
             p,
@@ -251,7 +262,11 @@ impl App {
             last_save: now,
             media_tx,
             media_rx,
-            media_name: None,
+            media: Default::default(),
+            thumbs: Default::default(),
+            cameras: vec![],
+            ffmpeg_ok: pulso_media::ffmpeg::ffmpeg_path().is_some(),
+            prof: [0.0; 5],
             show_panel: true,
             msg: String::new(),
             msg_until: now,
@@ -412,14 +427,43 @@ impl App {
         self.dirty = true;
     }
 
-    fn open_image_dialog(&self) {
+    fn open_media_dialog(&self) {
         let tx = self.media_tx.clone();
         // diálogo e decodificação fora da thread principal: o visual não trava
         std::thread::spawn(move || {
-            let f = rfd::FileDialog::new().add_filter("Imagens", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file();
-            if let Some(path) = f {
-                load_image(path, tx);
+            let f = rfd::FileDialog::new()
+                .add_filter("Imagens, GIFs e vídeos", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "mp4", "mov", "mkv", "webm", "avi", "m4v"])
+                .pick_files();
+            if let Some(paths) = f {
+                load_media(paths, tx);
             }
+        });
+    }
+
+    /// Webcam (tecla W): seleciona a que já está na lista ou abre a escolhida.
+    fn webcam(&mut self, name: Option<String>) {
+        if name.is_none() {
+            if let Some(i) = self.media.items.iter().position(|x| x.kind == pulso_media::Kind::Cam) {
+                self.media.select(i as i64);
+                return;
+            }
+        }
+        if self.cameras.is_empty() {
+            self.cameras = pulso_media::ffmpeg::list_cameras();
+        }
+        let Some(name) = name.or_else(|| self.p.camera.clone().filter(|c| self.cameras.contains(c))).or_else(|| self.cameras.first().cloned()) else {
+            self.flash_msg("Nenhuma webcam encontrada.");
+            return;
+        };
+        self.p.camera = Some(name.clone());
+        self.dirty = true;
+        self.flash_msg(format!("Abrindo a webcam {name}…"));
+        let tx = self.media_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(match pulso_media::load_camera(&name) {
+                Ok(it) => MediaMsg::Item(it),
+                Err(e) => MediaMsg::Error(format!("Webcam: {e}")),
+            });
         });
     }
 
@@ -427,7 +471,12 @@ impl App {
     fn handle_effect(&mut self, e: Effect) {
         match e {
             Effect::ThemeStep { step, instant } => self.set_theme(next_theme(self.p.theme_id(), step), instant),
-            Effect::MediaStep(_) | Effect::MediaSelect(_) => {} // lista de mídias: fase 6
+            Effect::MediaStep(d) => self.media.step(d as i64),
+            Effect::MediaSelect(i) => {
+                if i < self.media.items.len() {
+                    self.media.select(i as i64);
+                }
+            }
             Effect::ToggleAutoTheme => {
                 self.p.tr_auto = if self.p.tr_auto > 0 { 0 } else { 32 };
                 self.tr.since_theme = 0;
@@ -588,13 +637,17 @@ impl App {
                 self.p.reset_theme();
                 self.dirty = true;
             }
-            Action::OpenImage => self.open_image_dialog(),
-            Action::ClearMedia => {
-                if let Some(g) = self.gpu.as_mut() {
-                    g.renderer.clear_media();
+            Action::OpenMedia => self.open_media_dialog(),
+            Action::MediaSelect(i) => self.media.select(i as i64),
+            Action::MediaRemove(i) => {
+                if let Some(it) = self.media.items.get(i) {
+                    self.thumbs.remove(&it.id);
                 }
-                self.media_name = None;
+                self.media.remove(i);
             }
+            Action::MediaStep(d) => self.media.step(d),
+            Action::Webcam(name) => self.webcam(name),
+            Action::RefreshCameras => self.cameras = pulso_media::ffmpeg::list_cameras(),
             Action::SetMonitor(m) => {
                 self.p.output.monitor = m;
                 self.p.output.fullscreen = true;
@@ -648,7 +701,9 @@ impl App {
                 self.p.cur.kal = if self.p.cur.kal > 1.5 { 0.0 } else { 8.0 };
                 self.dirty = true;
             }
-            KeyCode::KeyW | KeyCode::ArrowLeft | KeyCode::ArrowRight => self.flash_msg("Lista de mídias e webcam chegam na fase 6."),
+            KeyCode::ArrowRight | KeyCode::Space => self.media.step(1),
+            KeyCode::ArrowLeft => self.media.step(-1),
+            KeyCode::KeyW => self.webcam(None),
             _ => {}
         }
     }
@@ -661,12 +716,7 @@ impl App {
         // mídia carregada em segundo plano
         while let Ok(m) = self.media_rx.try_recv() {
             match m {
-                MediaMsg::Image { name, w, h, rgba } => {
-                    if let Some(g) = self.gpu.as_mut() {
-                        g.renderer.set_media_rgba(w, h, &rgba);
-                    }
-                    self.media_name = Some(name);
-                }
+                MediaMsg::Item(it) => self.media.push(it),
                 MediaMsg::Error(e) | MediaMsg::Info(e) => self.flash_msg(e),
                 MediaMsg::FlxImport(s) => self.import_flx(&s),
             }
@@ -705,6 +755,10 @@ impl App {
                 Some(last) if bi > last && bi - last <= 8 => {
                     for b in last + 1..=bi {
                         self.tr.on_link_beat(&mut self.p, self.sig.bpm, self.xf.active, b, self.link.quantum as i64);
+                        // com Link a troca de mídia também cai nos múltiplos da grade
+                        if self.p.auto > 0 && b.rem_euclid(self.p.auto as i64) == 0 && self.media.items.len() > 1 {
+                            self.media.step(1);
+                        }
                     }
                 }
                 _ => {} // primeira leitura ou a grade pulou (troca de tempo): só ressincroniza
@@ -714,6 +768,7 @@ impl App {
             self.last_link_beat = None;
             for _ in 0..beats {
                 self.tr.on_beat(&mut self.p, self.sig.bpm, self.xf.active);
+                self.media.on_beat(self.p.auto);
             }
         }
         self.tr.tick_link(dt, link_on.then_some(self.li.beat));
@@ -730,6 +785,20 @@ impl App {
                 );
             }
         }
+        // mídia: GIF/vídeo andam no ritmo do grave (playbackRate do web)
+        let rate = if self.p.speed { (0.75 + self.sig.bass * 1.1 + self.sig.beat * 0.6).min(2.5) } else { 1.0 };
+        let t_media = Instant::now();
+        if let Some(g) = self.gpu.as_mut() {
+            let empty = self.media.cur.is_none();
+            if let Some(f) = self.media.tick(dt, rate) {
+                g.renderer.set_media_rgba(f.w, f.h, f.rgba);
+            } else if empty && g.renderer.has_media() {
+                g.renderer.clear_media();
+            }
+        }
+        self.prof[0] += t_media.elapsed().as_secs_f32() * 1000.0;
+        let mirror = self.media.current_is_cam() && self.p.mirror;
+
         let theme = self.p.theme_id();
         let tp = &self.p.cur; // sem clone: ThemeParams tem Strings e alocaria por quadro
         let tb = self.ctl.ms.trail_b;
@@ -741,7 +810,7 @@ impl App {
         let tr = if self.xf.active {
             Some(TrFrame {
                 from: self.xf.a,
-                from_tu: self.vis.theme_uniforms(&self.sig, &self.xf.a_params, false, tb),
+                from_tu: self.vis.theme_uniforms(&self.sig, &self.xf.a_params, mirror, tb),
                 mode: self.xf.mode,
                 p: self.xf.v,
                 t: self.vis.t % 3600.0,
@@ -751,7 +820,7 @@ impl App {
         } else {
             self.tr.active.then(|| TrFrame {
                 from: self.tr.from,
-                from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, false, tb),
+                from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, mirror, tb),
                 mode: self.tr.mode,
                 p: self.tr.eased(),
                 t: self.vis.t % 3600.0,
@@ -768,7 +837,7 @@ impl App {
                 ou.pad[1] = 1.0;
             }
         }
-        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, false, tb), ou, tr };
+        let frame = Frame { theme, tu: self.vis.theme_uniforms(&self.sig, tp, mirror, tb), ou, tr };
 
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
@@ -781,16 +850,20 @@ impl App {
         let device = g.renderer.device().clone();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("quadro") });
         g.renderer.render(&mut enc, &frame);
+        let t_acq = Instant::now();
         let st = g.out.acquire(&device);
+        self.prof[1] += t_acq.elapsed().as_secs_f32() * 1000.0;
         if let Some(st) = &st {
             let view = st.texture.create_view(&Default::default());
             g.renderer.blit(&mut enc, &view, g.out.config.format);
         }
+        let t_sub = Instant::now();
         g.renderer.queue().submit([enc.finish()]);
         if let Some(st) = st {
             g.out.window.pre_present_notify();
             st.present();
         }
+        self.prof[2] += t_sub.elapsed().as_secs_f32() * 1000.0;
         let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
 
         // estatísticas a cada meio segundo
@@ -808,13 +881,22 @@ impl App {
                     self.stats.fps, self.stats.frame_ms, self.stats.worst_ms, self.out_on, self.sig.bass, self.sig.beat_count, self.ctl.msg_count,
                     self.li.peers, self.li.bpm, self.li.beat
                 );
+                let n = self.prof[3].max(1.0);
+                log::info!(
+                    "por quadro: mídia {:.2} ms · espera da tela {:.2} ms · envio+present {:.2} ms · painel {:.2} ms",
+                    self.prof[0] / n, self.prof[1] / n, self.prof[2] / n, self.prof[4] / n
+                );
             }
+            self.prof = [0.0; 5];
         }
+        self.prof[3] += 1.0;
 
         // painel a ~30 fps
         if self.last_ctrl.elapsed() >= Duration::from_millis(33) {
             self.last_ctrl = Instant::now();
+            let t_ui = Instant::now();
             self.draw_ctrl();
+            self.prof[4] += t_ui.elapsed().as_secs_f32() * 1000.0;
         }
 
         if self.dirty && self.last_save.elapsed() > Duration::from_secs(1) {
@@ -843,6 +925,26 @@ impl App {
         let _ = &g.preview.tex;
         let Some(st) = g.ctrl.acquire(&device) else { return };
 
+        // miniaturas novas viram texturas do egui (uma vez por mídia)
+        for it in &self.media.items {
+            if !self.thumbs.contains_key(&it.id) && it.thumb.len() == (pulso_media::THUMB_W * pulso_media::THUMB_H * 4) as usize {
+                let img = egui::ColorImage::from_rgba_unmultiplied([pulso_media::THUMB_W as usize, pulso_media::THUMB_H as usize], &it.thumb);
+                let tex = g.egui_ctx.load_texture(format!("thumb{}", it.id), img, egui::TextureOptions::LINEAR);
+                self.thumbs.insert(it.id, tex);
+            }
+        }
+        let media_rows: Vec<ui::MediaRow> = self
+            .media
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| ui::MediaRow {
+                name: it.name.clone(),
+                kind: it.kind.label(),
+                tex: self.thumbs.get(&it.id).map(|t| t.id()),
+                current: self.media.cur == Some(i),
+            })
+            .collect();
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
         let mut u = UiCtx {
             p: &mut self.p,
@@ -854,7 +956,10 @@ impl App {
             preview: g.preview.id,
             preview_aspect: aspect,
             stats: self.stats,
-            media_name: self.media_name.as_deref(),
+            media: media_rows,
+            media_error: self.media.error.as_deref(),
+            cameras: &self.cameras,
+            ffmpeg_ok: self.ffmpeg_ok,
             show_panel: self.show_panel,
             tr_info: match self.tr.pending {
                 Some(k) if self.li.active() => format!("Transição para {} no tempo 1 do próximo compasso (Link)…", k.def().name),
@@ -918,19 +1023,17 @@ impl App {
     }
 }
 
-fn load_image(path: std::path::PathBuf, tx: mpsc::Sender<MediaMsg>) {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    match image::open(&path) {
-        Ok(img) => {
-            // limita o tamanho para não estourar a memória de vídeo
-            let img = if img.width().max(img.height()) > 4096 { img.resize(4096, 4096, image::imageops::FilterType::Triangle) } else { img };
-            let rgba = img.to_rgba8();
-            let _ = tx.send(MediaMsg::Image { name, w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw() });
+/// Carrega arquivos de mídia numa thread (decodificar GIF/sondar vídeo é lento).
+fn load_media(paths: Vec<std::path::PathBuf>, tx: mpsc::Sender<MediaMsg>) {
+    std::thread::spawn(move || {
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let _ = tx.send(match pulso_media::load_file(&path) {
+                Ok(it) => MediaMsg::Item(it),
+                Err(e) => MediaMsg::Error(format!("Não consegui abrir {name}: {e}")),
+            });
         }
-        Err(e) => {
-            let _ = tx.send(MediaMsg::Error(format!("Não consegui abrir {name}: {e}")));
-        }
-    }
+    });
 }
 
 impl ApplicationHandler for App {
@@ -963,7 +1066,7 @@ impl ApplicationHandler for App {
                     self.on_key(ev);
                 }
             }
-            WindowEvent::DroppedFile(path) => load_image(path.clone(), self.media_tx.clone()),
+            WindowEvent::DroppedFile(path) => load_media(vec![path.clone()], self.media_tx.clone()),
             WindowEvent::RedrawRequested if !is_ctrl => self.frame(),
             _ => {}
         }

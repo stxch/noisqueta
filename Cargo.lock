@@ -2700,6 +2700,7 @@ dependencies = [
  "pulso-audio",
  "pulso-core",
  "pulso-link",
+ "pulso-media",
  "pulso-midi",
  "pulso-render",
  "rfd",
@@ -2736,6 +2737,14 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rusty_link",
+]
+
+[[package]]
+name = "pulso-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
 ]
 
 [[package]]

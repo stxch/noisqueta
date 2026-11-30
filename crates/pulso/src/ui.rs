@@ -24,6 +24,14 @@ pub struct Stats {
     pub render_h: u32,
 }
 
+/// Uma mídia na lista do painel.
+pub struct MediaRow {
+    pub name: String,
+    pub kind: &'static str,
+    pub tex: Option<egui::TextureId>,
+    pub current: bool,
+}
+
 pub enum Action {
     SetSource(Source),
     RefreshDevices,
@@ -36,8 +44,13 @@ pub enum Action {
     /// Esquecer o mapeamento aprendido do controle.
     Forget(usize),
     ResetTheme,
-    OpenImage,
-    ClearMedia,
+    OpenMedia,
+    MediaSelect(usize),
+    MediaRemove(usize),
+    MediaStep(i64),
+    /// Abrir/selecionar a webcam (None = a da config ou a primeira).
+    Webcam(Option<String>),
+    RefreshCameras,
     SetMonitor(String),
     ToggleFullscreen,
     QualityChanged,
@@ -53,7 +66,10 @@ pub struct UiCtx<'a> {
     pub preview: egui::TextureId,
     pub preview_aspect: f32,
     pub stats: Stats,
-    pub media_name: Option<&'a str>,
+    pub media: Vec<MediaRow>,
+    pub media_error: Option<&'a str>,
+    pub cameras: &'a [String],
+    pub ffmpeg_ok: bool,
     pub show_panel: bool,
     pub tr_info: String,
     /// Tema esperando o kick (botão tracejado no web).
@@ -484,22 +500,94 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
 
     // ---------- mídia ----------
     ui.separator();
-    ui.label(RichText::new("Mídia").strong());
+    ui.label(RichText::new("Mídias").strong());
+    if !u.ffmpeg_ok {
+        ui.label(RichText::new("ffmpeg não encontrado: vídeo e webcam ficam desligados (winget install Gyan.FFmpeg).").small().color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
+    }
     ui.horizontal(|ui| {
-        if ui.button("Abrir imagem…").clicked() {
-            u.actions.push(Action::OpenImage);
-        }
-        if u.media_name.is_some() && ui.button("Tirar").clicked() {
-            u.actions.push(Action::ClearMedia);
+        if ui.button("Adicionar imagens, GIFs e vídeos…").clicked() {
+            u.actions.push(Action::OpenMedia);
         }
     });
-    ui.label(RichText::new(match u.media_name {
-        Some(n) => format!("Usando: {n}"),
-        None => "Sem mídia: fundo procedural do tema. Também dá para arrastar uma imagem para a janela.".into(),
-    }).small().color(DIM));
+    ui.horizontal(|ui| {
+        let cam = u.p.camera.clone().unwrap_or_else(|| "webcam padrão".into());
+        egui::ComboBox::from_id_salt("cam").width(220.0).selected_text(cam).show_ui(ui, |ui| {
+            if u.cameras.is_empty() {
+                ui.label(RichText::new("Clique em Procurar câmeras").small().color(DIM));
+            }
+            for c in u.cameras {
+                if ui.selectable_label(u.p.camera.as_deref() == Some(c.as_str()), c).clicked() {
+                    u.actions.push(Action::Webcam(Some(c.clone())));
+                }
+            }
+        });
+        if ui.button("Webcam (W)").clicked() {
+            u.actions.push(Action::Webcam(None));
+        }
+        if ui.small_button("Procurar câmeras").clicked() {
+            u.actions.push(Action::RefreshCameras);
+        }
+    });
+    if ui.checkbox(&mut u.p.mirror, "Espelhar webcam").changed() {
+        u.changed = true;
+    }
+    if u.media.is_empty() {
+        ui.label(RichText::new("Sem mídia: fundo procedural do tema. Também dá para arrastar arquivos para as janelas.").small().color(DIM));
+    } else {
+        egui::Grid::new("midias").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
+            for (i, m) in u.media.iter().enumerate() {
+                let size = egui::vec2(112.0, 70.0);
+                ui.vertical(|ui| {
+                    let r = match m.tex {
+                        Some(t) => ui.add(egui::Image::new((t, size)).sense(egui::Sense::click()).corner_radius(6.0)),
+                        None => ui.add_sized(size, egui::Button::new(m.kind)),
+                    };
+                    if m.current {
+                        ui.painter().rect_stroke(r.rect, 6.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
+                    }
+                    if r.on_hover_text(&m.name).clicked() {
+                        u.actions.push(Action::MediaSelect(i));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(m.kind).small().color(DIM));
+                        if ui.small_button("×").on_hover_text(format!("Remover {}", m.name)).clicked() {
+                            u.actions.push(Action::MediaRemove(i));
+                        }
+                    });
+                });
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("◀ Anterior").clicked() {
+                u.actions.push(Action::MediaStep(-1));
+            }
+            if ui.button("Próxima ▶").clicked() {
+                u.actions.push(Action::MediaStep(1));
+            }
+        });
+    }
+    if let Some(e) = u.media_error {
+        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+    }
+    let autos = [(0, "Troca automática desligada"), (4, "Trocar a cada 4 batidas"), (8, "Trocar a cada 8 batidas"), (16, "Trocar a cada 16 batidas"), (32, "Trocar a cada 32 batidas")];
+    let cur_a = autos.iter().find(|a| a.0 == u.p.auto).map(|a| a.1).unwrap_or(autos[0].1);
+    egui::ComboBox::from_id_salt("mediaAuto").width(250.0).selected_text(cur_a).show_ui(ui, |ui| {
+        for (v, n) in autos {
+            if ui.selectable_label(u.p.auto == v, n).clicked() {
+                u.p.auto = v;
+                u.changed = true;
+            }
+        }
+    });
+    if ui.checkbox(&mut u.p.speed, "Velocidade do GIF/vídeo acompanha o grave").changed() {
+        u.changed = true;
+    }
 
     ui.separator();
-    ui.label(RichText::new("Atalhos: H painel · F tela cheia · 1–4 temas (Shift = corte seco) · K caleidoscópio").small().color(DIM));
+    ui.label(RichText::new("Atalhos: H painel · F tela cheia · ← → mídia · 1–4 temas (Shift = corte seco) · K caleidoscópio · W webcam").small().color(DIM));
     ui.label(RichText::new("Flash e strobo podem incomodar pessoas fotossensíveis; o flash tem limite e o strobo fica em no máximo 8 Hz.").small().color(DIM));
     ui.add_space(12.0);
 }

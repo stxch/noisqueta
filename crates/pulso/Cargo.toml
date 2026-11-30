@@ -9,6 +9,7 @@ pulso-core.workspace = true
 pulso-audio.workspace = true
 pulso-render.workspace = true
 pulso-midi.workspace = true
+pulso-media.workspace = true
 pulso-link = { workspace = true, default-features = false }
 serde_json.workspace = true
 anyhow.workspace = true

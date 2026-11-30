@@ -1,0 +1,9 @@
+[package]
+name = "pulso-media"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+anyhow.workspace = true

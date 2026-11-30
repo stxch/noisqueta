@@ -155,6 +155,8 @@ pub struct Params {
     pub link: LinkConfig,
     #[serde(rename = "drop")]
     pub drop_fx: DropConfig,
+    /// Última webcam usada (nome do DirectShow).
+    pub camera: Option<String>,
 }
 
 impl Default for Params {
@@ -182,6 +184,7 @@ impl Default for Params {
             output: OutputConfig::default(),
             link: LinkConfig::default(),
             drop_fx: DropConfig::default(),
+            camera: None,
         }
     }
 }
