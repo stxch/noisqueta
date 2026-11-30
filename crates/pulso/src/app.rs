@@ -158,6 +158,8 @@ enum MediaMsg {
     Info(String),
     /// Pasta das gravações escolhida no diálogo.
     RecFolder(String),
+    /// Conteúdo de um `pulso-presets.json`.
+    PresetImport(String),
 }
 
 /// Crossfader misturando dois temas (`XF` do web).
@@ -209,6 +211,7 @@ pub struct App {
     rec: Option<recorder::Recorder>,
     rec_finish: Arc<std::sync::Mutex<recorder::Finish>>,
     rec_started_ui: bool,
+    preset_name: String,
     /// `--gravar N`: (segundos, já começou)
     auto_rec: Option<(f32, bool)>,
     rec_scratch: Vec<u8>,
@@ -299,6 +302,7 @@ impl App {
             rec: None,
             rec_finish: Arc::new(std::sync::Mutex::new(recorder::Finish::Working(String::new()))),
             rec_started_ui: false,
+            preset_name: String::new(),
             auto_rec: auto_rec.map(|s| (s, false)),
             rec_scratch: Vec::new(),
             rec_size: (0, now),
@@ -812,6 +816,45 @@ impl App {
             }
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::RecToggle => self.rec_toggle(),
+            Action::PresetSave(n) => {
+                if let Some(n) = pulso_core::presets::save_current(&mut self.p, &n) {
+                    self.flash_msg(format!("Preset \"{n}\" salvo no tema {}.", self.p.theme_id().def().name));
+                    self.preset_name.clear();
+                    self.dirty = true;
+                }
+            }
+            Action::PresetApply(n) => {
+                if pulso_core::presets::apply(&mut self.p, &n) {
+                    self.dirty = true;
+                }
+            }
+            Action::PresetDelete(n) => {
+                pulso_core::presets::delete(&mut self.p, &n);
+                self.dirty = true;
+            }
+            Action::PresetExport => {
+                let data = pulso_core::presets::export_json(&self.p);
+                let tx = self.media_tx.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("pulso-presets.json").add_filter("JSON", &["json"]).save_file() {
+                        let _ = tx.send(match std::fs::write(&path, data) {
+                            Ok(()) => MediaMsg::Info(format!("Presets exportados: {}", path.display())),
+                            Err(e) => MediaMsg::Error(format!("Não consegui salvar: {e}")),
+                        });
+                    }
+                });
+            }
+            Action::PresetImport => {
+                let tx = self.media_tx.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                        let _ = tx.send(match std::fs::read_to_string(&path) {
+                            Ok(s) => MediaMsg::PresetImport(s),
+                            Err(e) => MediaMsg::Error(format!("Não consegui ler: {e}")),
+                        });
+                    }
+                });
+            }
             Action::RecRecover(i) => self.rec_recover(i),
             Action::RecPickFolder => {
                 let tx = self.media_tx.clone();
@@ -897,6 +940,13 @@ impl App {
                 MediaMsg::Item(it) => self.media.push(it),
                 MediaMsg::Error(e) | MediaMsg::Info(e) => self.flash_msg(e),
                 MediaMsg::FlxImport(s) => self.import_flx(&s),
+                MediaMsg::PresetImport(s) => match pulso_core::presets::import_json(&mut self.p, &s) {
+                    Ok(n) => {
+                        self.flash_msg(format!("{n} preset(s) importado(s)."));
+                        self.dirty = true;
+                    }
+                    Err(e) => self.flash_msg(format!("Não consegui importar os presets: {e}")),
+                },
                 MediaMsg::RecFolder(f) => {
                     self.p.rec.folder = f;
                     self.partials = recorder::find_partials(&self.rec_folder());
@@ -1200,6 +1250,7 @@ impl App {
             stats: self.stats,
             media: media_rows,
             rec: rec_ui,
+            preset_name: &mut self.preset_name,
             media_error: self.media.error.as_deref(),
             cameras: &self.cameras,
             ffmpeg_ok: self.ffmpeg_ok,

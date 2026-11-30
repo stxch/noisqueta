@@ -45,9 +45,17 @@ fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     let r = &u.rec;
     let red = Color32::from_rgb(0xff, 0x33, 0x44);
     ui.horizontal(|ui| {
-        let (txt, fill) = if r.active { ("■ PARAR", red) } else { ("● REC", Color32::from_rgb(0x55, 0x10, 0x18)) };
-        let b = egui::Button::new(RichText::new(txt).strong().size(16.0).color(Color32::WHITE)).fill(fill).min_size(egui::vec2(110.0, 36.0));
-        if ui.add_enabled(u.ffmpeg_ok, b).on_disabled_hover_text("precisa do ffmpeg").clicked() {
+        let (txt, fill) = if r.active { ("PARAR", red) } else { ("REC", Color32::from_rgb(0x55, 0x10, 0x18)) };
+        let b = egui::Button::new(RichText::new(format!("      {txt}")).strong().size(16.0).color(Color32::WHITE)).fill(fill).min_size(egui::vec2(120.0, 36.0));
+        let resp = ui.add_enabled(u.ffmpeg_ok, b).on_disabled_hover_text("precisa do ffmpeg");
+        // símbolo desenhado (a fonte padrão do egui não tem ● nem ■)
+        let c = resp.rect.left_center() + egui::vec2(22.0, 0.0);
+        if r.active {
+            ui.painter().rect_filled(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), 2.0, Color32::WHITE);
+        } else {
+            ui.painter().circle_filled(c, 7.0, red);
+        }
+        if resp.clicked() {
             u.actions.push(Action::RecToggle);
         }
         if r.active {
@@ -70,7 +78,8 @@ fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         if !line.is_empty() {
             ui.label(RichText::new(line).small().monospace());
         }
-        if r.dropped + r.duplicated > 0 {
+        // a partida do encoder sempre perde alguns quadros: só avisa se passar de 2%
+        if (r.dropped + r.duplicated) as f64 > (r.written as f64 * 0.02).max(60.0) {
             ui.label(
                 RichText::new(format!("{} quadros repetidos para manter o tempo ({} descartados pela gravação)", r.duplicated, r.dropped))
                     .small()
@@ -80,7 +89,7 @@ fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     }
     match &r.finish {
         Some(crate::recorder::Finish::Working(m)) if !r.active && !m.is_empty() => {
-            ui.label(RichText::new(format!("⏳ {m}")).small().color(CM));
+            ui.label(RichText::new(m).small().color(CM));
         }
         Some(crate::recorder::Finish::Done(p)) => {
             ui.horizontal(|ui| {
@@ -184,6 +193,11 @@ pub enum Action {
     ToggleFullscreen,
     KeepAwake,
     RecToggle,
+    PresetSave(String),
+    PresetApply(String),
+    PresetDelete(String),
+    PresetExport,
+    PresetImport,
     RecRecover(usize),
     RecPickFolder,
     /// Abrir a pasta das gravações (com o arquivo selecionado, se houver).
@@ -203,6 +217,8 @@ pub struct UiCtx<'a> {
     pub stats: Stats,
     pub media: Vec<MediaRow>,
     pub rec: RecUi,
+    /// Texto do campo "nome do preset".
+    pub preset_name: &'a mut String,
     pub media_error: Option<&'a str>,
     pub cameras: &'a [String],
     pub ffmpeg_ok: bool,
@@ -287,13 +303,14 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::from_rgb(5, 3, 8))).show(ctx, |ui| {
         let avail = ui.available_size();
         let (mut w, mut h) = (avail.x, avail.x / u.preview_aspect.max(0.1));
-        if h > avail.y - 28.0 {
-            h = avail.y - 28.0;
+        if h > avail.y - 64.0 {
+            h = avail.y - 64.0;
             w = h * u.preview_aspect;
         }
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             ui.add(egui::Image::new((u.preview, egui::vec2(w.max(16.0), h.max(9.0)))));
+            status_bar(ui, u);
             let s = u.stats;
             let out = u.out_monitor.map(|m| format!("projetor: {m}")).unwrap_or_else(|| "saída em janela".into());
             ui.label(
@@ -311,7 +328,94 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
     });
 }
 
+/// Seção recolhível do painel (o egui lembra aberta/fechada durante a sessão).
+fn section(ui: &mut egui::Ui, title: &str, open: bool, f: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(2.0);
+    egui::CollapsingHeader::new(RichText::new(title).strong().size(14.5)).id_salt(title).default_open(open).show(ui, f);
+}
+
+/// Presets do tema atual: escolher, aplicar, salvar com nome, apagar, exportar/importar.
+fn presets_ui(ui: &mut egui::Ui, u: &mut UiCtx) {
+    let names = pulso_core::presets::names(u.p, u.p.theme_id());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Presets").strong());
+        if names.is_empty() {
+            ui.label(RichText::new("nenhum ainda para este tema").small().color(DIM));
+        }
+    });
+    if !names.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for n in &names {
+                let r = ui.button(n).on_hover_text("Clique: aplicar · botão direito: apagar");
+                if r.clicked() {
+                    u.actions.push(Action::PresetApply(n.clone()));
+                }
+                r.context_menu(|ui| {
+                    if ui.button(format!("Apagar \"{n}\"")).clicked() {
+                        u.actions.push(Action::PresetDelete(n.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Salvar os ajustes atuais por cima").clicked() {
+                        u.actions.push(Action::PresetSave(n.clone()));
+                        ui.close();
+                    }
+                });
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(u.preset_name).hint_text("nome do preset (ex.: hard techno)").desired_width(200.0));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (ui.add_enabled(!u.preset_name.trim().is_empty(), egui::Button::new("Salvar")).clicked() || enter) && !u.preset_name.trim().is_empty() {
+            u.actions.push(Action::PresetSave(u.preset_name.trim().to_string()));
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.small_button("Exportar presets").clicked() {
+            u.actions.push(Action::PresetExport);
+        }
+        if ui.small_button("Importar").clicked() {
+            u.actions.push(Action::PresetImport);
+        }
+    });
+}
+
+/// Barra de estado sob o preview: o que importa de relance durante o set.
+fn status_bar(ui: &mut egui::Ui, u: &UiCtx) {
+    let chip = |ui: &mut egui::Ui, on: bool, col: Color32, txt: String| {
+        let (bg, fg) = if on { (col, Color32::BLACK) } else { (Color32::from_white_alpha(18), DIM) };
+        egui::Frame::NONE.fill(bg).corner_radius(10.0).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+            ui.label(RichText::new(txt).small().strong().color(fg));
+        });
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        if u.rec.active {
+            let s = u.rec.elapsed as u64;
+            chip(ui, true, Color32::from_rgb(0xff, 0x33, 0x44), format!("REC {:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60));
+        }
+        let kick = u.sig.beat > 0.5;
+        chip(ui, kick, CB, "KICK".into());
+        let bpm = if u.sig.bpm > 0.0 { format!("{:.1} BPM", u.sig.bpm) } else { "— BPM".into() };
+        if u.li.active() {
+            chip(ui, true, CH, format!("LINK {bpm}"));
+        } else {
+            chip(ui, false, CH, format!("áudio {bpm}"));
+        }
+        chip(ui, u.midi_status.starts_with("DDJ-FLX4 reconhecida"), CM, "FLX4".into());
+        chip(ui, u.out_monitor.is_some(), CH, if u.out_monitor.is_some() { "PROJETOR".into() } else { "janela".into() });
+        if u.sig.tension > 0.15 {
+            chip(ui, true, CB, format!("BUILD-UP {:.0}%", u.sig.tension * 100.0));
+        }
+        if let Some(t) = u.pending {
+            chip(ui, true, CM, format!("esperando o kick: {}", t.def().name));
+        }
+        chip(ui, true, Color32::from_rgb(0xe6, 0xe0, 0xf0), u.p.theme_id().def().name.to_string());
+    });
+}
+
 fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
+    let cur = u.p.theme_id();
     ui.add_space(6.0);
     ui.heading(RichText::new("Pulso").size(24.0).strong());
     ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
@@ -319,424 +423,426 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     rec_section(ui, u);
 
     // ---------- tema ----------
-    ui.separator();
-    ui.label(RichText::new("Tema").strong());
-    let cur = u.p.theme_id();
-    egui::Grid::new("temas").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-        for (i, t) in ORDER.iter().enumerate() {
-            let d = t.def();
-            let wait = if u.pending == Some(*t) { "  ⏳" } else { "" };
-            let txt = format!("{} · {}{wait}\n", i + 1, d.name);
-            let mut job = RichText::new(txt).strong();
-            if *t == cur {
-                job = job.color(Color32::BLACK);
-            }
-            let b = egui::Button::new(job).min_size(egui::vec2(170.0, 40.0)).selected(*t == cur);
-            let r = ui.add(b).on_hover_text(d.genres);
-            if r.clicked() {
-                u.actions.push(Action::SetTheme(*t));
-            }
-            if i % 2 == 1 {
-                ui.end_row();
-            }
-        }
-    });
-    ui.label(RichText::new(cur.def().desc).small());
-    if ui.button("Restaurar padrão do tema").clicked() {
-        u.actions.push(Action::ResetTheme);
-    }
-
-    // ---------- transições ----------
-    ui.separator();
-    ui.label(RichText::new("Transições").strong());
-    let mode_txt = match u.p.tr_mode.parse::<usize>() {
-        Ok(i) if i < TRN.len() => TRN[i].0.to_string(),
-        _ => "Automática (combina com os temas)".to_string(),
-    };
-    egui::ComboBox::from_id_salt("trMode").width(350.0).selected_text(mode_txt).show_ui(ui, |ui| {
-        if ui.selectable_label(u.p.tr_mode == "auto", "Automática (combina com os temas)").clicked() {
-            u.p.tr_mode = "auto".into();
-            u.changed = true;
-        }
-        for (i, (n, d)) in TRN.iter().enumerate() {
-            let k = i.to_string();
-            if ui.selectable_label(u.p.tr_mode == k, *n).on_hover_text(*d).clicked() {
-                u.p.tr_mode = k;
-                u.changed = true;
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        let durs = [(1, "1 batida"), (2, "2 batidas"), (4, "4 batidas"), (8, "8 batidas"), (0, "Corte seco")];
-        let cur_d = durs.iter().find(|d| d.0 == u.p.tr_dur).map(|d| d.1).unwrap_or("2 batidas");
-        egui::ComboBox::from_id_salt("trDur").width(160.0).selected_text(cur_d).show_ui(ui, |ui| {
-            for (v, n) in durs {
-                if ui.selectable_label(u.p.tr_dur == v, n).clicked() {
-                    u.p.tr_dur = v;
-                    u.changed = true;
+    section(ui, "Tema", true, |ui| {
+        let cur = u.p.theme_id();
+        egui::Grid::new("temas").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+            for (i, t) in ORDER.iter().enumerate() {
+                let d = t.def();
+                let wait = if u.pending == Some(*t) { "  (no kick…)" } else { "" };
+                let txt = format!("{} · {}{wait}", i + 1, d.name);
+                let mut job = RichText::new(txt).strong();
+                if *t == cur {
+                    job = job.color(Color32::WHITE);
                 }
-            }
-        });
-        let autos = [(0, "Tema fixo"), (16, "Novo tema a cada 16"), (32, "Novo tema a cada 32"), (64, "Novo tema a cada 64")];
-        let cur_a = autos.iter().find(|d| d.0 == u.p.tr_auto).map(|d| d.1).unwrap_or("Tema fixo");
-        egui::ComboBox::from_id_salt("trAuto").width(180.0).selected_text(cur_a).show_ui(ui, |ui| {
-            for (v, n) in autos {
-                if ui.selectable_label(u.p.tr_auto == v, n).clicked() {
-                    u.p.tr_auto = v;
-                    u.actions.push(Action::TrAutoChanged);
+                let b = egui::Button::new(job).min_size(egui::vec2(170.0, 40.0)).selected(*t == cur);
+                let r = ui.add(b).on_hover_text(d.genres);
+                if r.clicked() {
+                    u.actions.push(Action::SetTheme(*t));
                 }
-            }
-        });
-    });
-    if ui.checkbox(&mut u.p.tr_kick, "Começar a transição no próximo kick").changed() {
-        u.changed = true;
-    }
-    ui.label(RichText::new(&u.tr_info).small().color(DIM));
-
-    // ---------- áudio ----------
-    ui.separator();
-    ui.label(RichText::new("Fonte de áudio").strong());
-    let is_demo = u.p.audio.kind == "demo";
-    ui.horizontal(|ui| {
-        if ui.selectable_label(is_demo, "Demonstração").clicked() {
-            u.actions.push(Action::SetSource(Source::Demo));
-        }
-        if ui.button("Atualizar lista").clicked() {
-            u.actions.push(Action::RefreshDevices);
-        }
-    });
-    let sel_text = if is_demo { "escolha um dispositivo…".to_string() } else { u.p.audio.device.clone() };
-    egui::ComboBox::from_id_salt("dev").width(350.0).selected_text(sel_text).show_ui(ui, |ui| {
-        ui.label(RichText::new("Saídas (captura do que toca nelas)").color(DIM).small());
-        for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Loopback) {
-            let on = !is_demo && u.p.audio.kind == "loopback" && u.p.audio.device == d.name;
-            let t = format!("🔁 {}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
-            if ui.selectable_label(on, t).clicked() {
-                u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Loopback, name: d.name.clone() }));
-            }
-        }
-        ui.separator();
-        ui.label(RichText::new("Entradas (mic, VB-Cable…)").color(DIM).small());
-        for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Input) {
-            let on = !is_demo && u.p.audio.kind == "input" && u.p.audio.device == d.name;
-            let t = format!("🎤 {}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
-            if ui.selectable_label(on, t).clicked() {
-                u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Input, name: d.name.clone() }));
-            }
-        }
-    });
-    let st = u.status;
-    let lv = (u.sig.raw * 100.0).round() as i32;
-    let mut line = format!("Fonte: {}", if st.label.is_empty() { "—" } else { &st.label });
-    if !is_demo {
-        line += &format!(" · sinal {lv}%");
-        if st.silent_for > 1.0 {
-            line += " (nada chegando: a saída está parada?)";
-        }
-        if st.sample_rate > 0 {
-            line += &format!(" · {} Hz", st.sample_rate);
-        }
-    }
-    if u.sig.bpm > 0.0 && (is_demo || lv > 0) {
-        line += &format!(" · ~{} BPM", u.sig.bpm.round());
-    }
-    ui.label(RichText::new(line).small().color(DIM));
-    if let Some(e) = &st.error {
-        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
-    }
-
-    // ---------- cores e níveis ----------
-    ui.separator();
-    ui.label(RichText::new("Cores e níveis").strong());
-    let mut ch = false;
-    let (sig_b, sig_m, sig_h, sig_s) = (u.sig.bass, u.sig.mid, u.sig.high, u.sig.sn);
-    for (hex, name, v) in [(&mut u.p.cur.c_b, "Grave", sig_b), (&mut u.p.cur.c_m, "Médio", sig_m), (&mut u.p.cur.c_h, "Agudo", sig_h)] {
-        ui.horizontal(|ui| {
-            let c = color_edit(ui, hex, &mut ch);
-            // cor preta some no medidor: usa um cinza
-            let mc = if c.r() as u16 + c.g() as u16 + c.b() as u16 > 60 { c } else { Color32::GRAY };
-            meter(ui, name, v, mc);
-        });
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(30.0);
-        meter(ui, "Caixa", sig_s, Color32::from_rgb(0xf1, 0xec, 0xf7));
-    });
-    u.changed |= ch;
-
-    // ---------- efeitos ----------
-    ui.separator();
-    ui.label(RichText::new("Efeitos").strong());
-    let extra = cur.def().extra;
-    for (k, label, band, min, max, step) in FX {
-        let Some(v) = u.p.cur.get_mut(k) else { continue };
-        let name = if k == "solar" { format!("Extra: {extra}") } else { label.to_string() };
-        ui.horizontal(|ui| {
-            ui.label(&name);
-            if !band.is_empty() {
-                ui.label(RichText::new(band).small().color(band_color(band)));
-            }
-        });
-        let s = egui::Slider::new(v, min..=max).step_by(step as f64);
-        let s = if step >= 1.0 { s.custom_formatter(|v, _| if v < 2.0 { "off".into() } else { format!("{v:.0}") }) } else { s.custom_formatter(|v, _| format!("{:.0}%", v * 100.0)) };
-        if ui.add(s).changed() {
-            u.changed = true;
-        }
-    }
-
-    // ---------- sensibilidade ----------
-    ui.separator();
-    ui.label(RichText::new("Sensibilidade").strong());
-    for (v, name, band) in [(&mut u.p.s_b, "Grave", "grave"), (&mut u.p.s_m, "Médio", "médio"), (&mut u.p.s_h, "Agudo", "agudo")] {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(name).color(band_color(band)));
-            if ui.add(egui::Slider::new(v, 0.2..=3.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
-                u.changed = true;
-            }
-        });
-    }
-
-    // ---------- saída ----------
-    ui.separator();
-    ui.label(RichText::new("Saída (projetor / TV no HDMI)").strong());
-    let sel = if u.p.output.monitor.is_empty() { "automático (a outra tela)".to_string() } else { label_of(u.monitors, &u.p.output.monitor) };
-    egui::ComboBox::from_id_salt("mon").width(350.0).selected_text(sel).show_ui(ui, |ui| {
-        if ui.selectable_label(u.p.output.monitor.is_empty(), "automático (a outra tela)").clicked() {
-            u.actions.push(Action::SetMonitor(String::new()));
-        }
-        for m in u.monitors {
-            if ui.selectable_label(u.p.output.monitor == m.name, &m.label).clicked() {
-                u.actions.push(Action::SetMonitor(m.name.clone()));
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        let txt = if u.p.output.fullscreen { "Sair da tela cheia (F)" } else { "Tela cheia no projetor (F)" };
-        if ui.button(txt).clicked() {
-            u.actions.push(Action::ToggleFullscreen);
-        }
-        let q = [(0.5, "leve"), (0.75, "média"), (1.0, "alta"), (1.5, "máxima")];
-        let cur_q = q.iter().find(|x| (x.0 - u.p.q).abs() < 0.01).map(|x| x.1).unwrap_or("alta");
-        egui::ComboBox::from_id_salt("q").selected_text(format!("Qualidade {cur_q}")).show_ui(ui, |ui| {
-            for (v, n) in q {
-                if ui.selectable_label((v - u.p.q).abs() < 0.01, n).clicked() {
-                    u.p.q = v;
-                    u.actions.push(Action::QualityChanged);
-                }
-            }
-        });
-    });
-    let saida = match u.out_monitor {
-        Some(m) => format!(
-            "Saída em tela cheia em {} · renderizando {}×{} ({:.0} fps)",
-            u.monitors.iter().find(|x| x.name.trim_start_matches(r"\\.\") == m).map(|x| x.label.as_str()).unwrap_or(m),
-            u.stats.render_w,
-            u.stats.render_h,
-            u.stats.fps
-        ),
-        None => format!("Saída em janela · renderizando {}×{}", u.stats.render_w, u.stats.render_h),
-    };
-    ui.label(RichText::new(saida).small().color(if u.out_monitor.is_some() { CH } else { DIM }));
-    if ui.checkbox(&mut u.p.output.keep_awake, "Não deixar o Windows apagar a tela durante o set").changed() {
-        u.actions.push(Action::KeepAwake);
-    }
-    ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook. Se o cabo cair, a saída volta para uma janela e retorna sozinha.").small().color(DIM));
-
-    // ---------- Ableton Link ----------
-    ui.separator();
-    ui.label(RichText::new("Sincronia (Ableton Link)").strong());
-    if !u.link_built {
-        ui.label(RichText::new("Este executável foi compilado sem o Link (falta CMake/LLVM). Usando o BPM do áudio.").small().color(DIM));
-    } else {
-        if ui.checkbox(&mut u.p.link.enabled, "Seguir o BPM e a batida do Link (Rekordbox)").changed() {
-            u.changed = true;
-        }
-        let li = u.li;
-        let txt = if !li.enabled {
-            "Link desligado: BPM e batidas vêm do áudio.".to_string()
-        } else if li.active() {
-            let bar = (li.beat.floor() as i64).div_euclid(4) + 1;
-            let beat_in_bar = (li.beat.floor() as i64).rem_euclid(4) + 1;
-            format!(
-                "{} {} · {:.1} BPM · compasso {bar} tempo {beat_in_bar}{}",
-                li.peers,
-                if li.peers == 1 { "app na sessão" } else { "apps na sessão" },
-                li.bpm,
-                if li.playing { "" } else { " (parado)" }
-            )
-        } else {
-            "Ninguém na sessão: usando o BPM do áudio. No Rekordbox (Performance), ligue o botão LINK.".to_string()
-        };
-        ui.label(RichText::new(txt).small().color(if li.active() { CH } else { DIM }));
-        if li.active() {
-            // quatro tempos do compasso acendendo
-            ui.horizontal(|ui| {
-                let cur = (li.beat.floor() as i64).rem_euclid(4);
-                for i in 0..4 {
-                    let on = i == cur;
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 10.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 3.0, if on { if i == 0 { CB } else { CH } } else { Color32::from_white_alpha(25) });
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.label("Compensação de latência");
-            if ui.add(egui::Slider::new(&mut u.p.link.latency_ms, 0.0..=120.0).suffix(" ms")).on_hover_text("Adianta a batida do Link pelo tempo entre renderizar e a imagem sair no projetor.").changed() {
-                u.changed = true;
-            }
-        });
-    }
-
-    // ---------- drop ----------
-    ui.separator();
-    ui.label(RichText::new("Build-up e drop (detectados no áudio)").strong());
-    if ui.checkbox(&mut u.p.drop_fx.enabled, "Tensão no build-up e explosão no drop").changed() {
-        u.changed = true;
-    }
-    ui.horizontal(|ui| {
-        ui.label("Força");
-        if ui.add(egui::Slider::new(&mut u.p.drop_fx.strength, 0.0..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
-            u.changed = true;
-        }
-    });
-    if ui.checkbox(&mut u.p.drop_fx.theme_on_drop, "No drop, trocar de tema (queima de flash)").changed() {
-        u.changed = true;
-    }
-    meter(ui, "Tensão", u.sig.tension, CB);
-    ui.label(RichText::new(format!("Drops detectados nesta sessão: {}", u.sig.drops)).small().color(DIM));
-
-    // ---------- FLX4 ----------
-    ui.separator();
-    ui.label(RichText::new("DDJ-FLX4").strong());
-    ui.horizontal(|ui| {
-        if ui.button("Procurar de novo").clicked() {
-            u.actions.push(Action::MidiRescan);
-        }
-        if ui.button("Ver mapa da FLX4").clicked() {
-            *u.show_map = !*u.show_map;
-        }
-    });
-    ui.label(RichText::new(u.midi_status).small().color(DIM));
-    if let Some(e) = u.midi_error {
-        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
-    }
-    let mon = u.ctl.monitor_text();
-    if !mon.is_empty() {
-        ui.label(RichText::new(mon).small().monospace());
-    }
-    if ui.checkbox(&mut u.p.xf_themes, "Crossfader mistura dois temas").changed() {
-        u.actions.push(Action::XfChanged);
-    }
-    ui.horizontal(|ui| {
-        for (key, side, salt) in [(&mut u.p.xf_a, "Esquerda", "xfA"), (&mut u.p.xf_b, "Direita", "xfB")] {
-            let name = ThemeId::from_key(key).map(|t| t.def().name).unwrap_or("?");
-            egui::ComboBox::from_id_salt(salt).width(160.0).selected_text(format!("{side}: {name}")).show_ui(ui, |ui| {
-                for t in ORDER {
-                    if ui.selectable_label(key == t.key(), t.def().name).clicked() {
-                        *key = t.key().to_string();
-                        u.actions.push(Action::XfChanged);
-                    }
-                }
-            });
-        }
-    });
-    ui.horizontal(|ui| {
-        if ui.button("Exportar mapeamento").clicked() {
-            u.actions.push(Action::MidiExport);
-        }
-        if ui.button("Importar").clicked() {
-            u.actions.push(Action::MidiImport);
-        }
-    });
-    ui.label(RichText::new("O mapeamento fica salvo na config. O arquivo pulso-ddj-flx4.json é o mesmo da versão web.").small().color(DIM));
-
-    // ---------- mídia ----------
-    ui.separator();
-    ui.label(RichText::new("Mídias").strong());
-    if !u.ffmpeg_ok {
-        ui.label(RichText::new("ffmpeg não encontrado: vídeo e webcam ficam desligados (winget install Gyan.FFmpeg).").small().color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
-    }
-    ui.horizontal(|ui| {
-        if ui.button("Adicionar imagens, GIFs e vídeos…").clicked() {
-            u.actions.push(Action::OpenMedia);
-        }
-    });
-    ui.horizontal(|ui| {
-        let cam = u.p.camera.clone().unwrap_or_else(|| "webcam padrão".into());
-        egui::ComboBox::from_id_salt("cam").width(220.0).selected_text(cam).show_ui(ui, |ui| {
-            if u.cameras.is_empty() {
-                ui.label(RichText::new("Clique em Procurar câmeras").small().color(DIM));
-            }
-            for c in u.cameras {
-                if ui.selectable_label(u.p.camera.as_deref() == Some(c.as_str()), c).clicked() {
-                    u.actions.push(Action::Webcam(Some(c.clone())));
-                }
-            }
-        });
-        if ui.button("Webcam (W)").clicked() {
-            u.actions.push(Action::Webcam(None));
-        }
-        if ui.small_button("Procurar câmeras").clicked() {
-            u.actions.push(Action::RefreshCameras);
-        }
-    });
-    if ui.checkbox(&mut u.p.mirror, "Espelhar webcam").changed() {
-        u.changed = true;
-    }
-    if u.media.is_empty() {
-        ui.label(RichText::new("Sem mídia: fundo procedural do tema. Também dá para arrastar arquivos para as janelas.").small().color(DIM));
-    } else {
-        egui::Grid::new("midias").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
-            for (i, m) in u.media.iter().enumerate() {
-                let size = egui::vec2(112.0, 70.0);
-                ui.vertical(|ui| {
-                    let r = match m.tex {
-                        Some(t) => ui.add(egui::Image::new((t, size)).sense(egui::Sense::click()).corner_radius(6.0)),
-                        None => ui.add_sized(size, egui::Button::new(m.kind)),
-                    };
-                    if m.current {
-                        ui.painter().rect_stroke(r.rect, 6.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
-                    }
-                    if r.on_hover_text(&m.name).clicked() {
-                        u.actions.push(Action::MediaSelect(i));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(m.kind).small().color(DIM));
-                        if ui.small_button("×").on_hover_text(format!("Remover {}", m.name)).clicked() {
-                            u.actions.push(Action::MediaRemove(i));
-                        }
-                    });
-                });
-                if i % 3 == 2 {
+                if i % 2 == 1 {
                     ui.end_row();
                 }
             }
         });
-        ui.horizontal(|ui| {
-            if ui.button("◀ Anterior").clicked() {
-                u.actions.push(Action::MediaStep(-1));
+        ui.label(RichText::new(cur.def().desc).small());
+        if ui.button("Restaurar padrão do tema").clicked() {
+            u.actions.push(Action::ResetTheme);
+        }
+        ui.add_space(4.0);
+        presets_ui(ui, u);
+    });
+
+    // ---------- transições ----------
+    section(ui, "Transições", true, |ui| {
+        let mode_txt = match u.p.tr_mode.parse::<usize>() {
+            Ok(i) if i < TRN.len() => TRN[i].0.to_string(),
+            _ => "Automática (combina com os temas)".to_string(),
+        };
+        egui::ComboBox::from_id_salt("trMode").width(350.0).selected_text(mode_txt).show_ui(ui, |ui| {
+            if ui.selectable_label(u.p.tr_mode == "auto", "Automática (combina com os temas)").clicked() {
+                u.p.tr_mode = "auto".into();
+                u.changed = true;
             }
-            if ui.button("Próxima ▶").clicked() {
-                u.actions.push(Action::MediaStep(1));
+            for (i, (n, d)) in TRN.iter().enumerate() {
+                let k = i.to_string();
+                if ui.selectable_label(u.p.tr_mode == k, *n).on_hover_text(*d).clicked() {
+                    u.p.tr_mode = k;
+                    u.changed = true;
+                }
             }
         });
-    }
-    if let Some(e) = u.media_error {
-        ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
-    }
-    let autos = [(0, "Troca automática desligada"), (4, "Trocar a cada 4 batidas"), (8, "Trocar a cada 8 batidas"), (16, "Trocar a cada 16 batidas"), (32, "Trocar a cada 32 batidas")];
-    let cur_a = autos.iter().find(|a| a.0 == u.p.auto).map(|a| a.1).unwrap_or(autos[0].1);
-    egui::ComboBox::from_id_salt("mediaAuto").width(250.0).selected_text(cur_a).show_ui(ui, |ui| {
-        for (v, n) in autos {
-            if ui.selectable_label(u.p.auto == v, n).clicked() {
-                u.p.auto = v;
+        ui.horizontal(|ui| {
+            let durs = [(1, "1 batida"), (2, "2 batidas"), (4, "4 batidas"), (8, "8 batidas"), (0, "Corte seco")];
+            let cur_d = durs.iter().find(|d| d.0 == u.p.tr_dur).map(|d| d.1).unwrap_or("2 batidas");
+            egui::ComboBox::from_id_salt("trDur").width(160.0).selected_text(cur_d).show_ui(ui, |ui| {
+                for (v, n) in durs {
+                    if ui.selectable_label(u.p.tr_dur == v, n).clicked() {
+                        u.p.tr_dur = v;
+                        u.changed = true;
+                    }
+                }
+            });
+            let autos = [(0, "Tema fixo"), (16, "Novo tema a cada 16"), (32, "Novo tema a cada 32"), (64, "Novo tema a cada 64")];
+            let cur_a = autos.iter().find(|d| d.0 == u.p.tr_auto).map(|d| d.1).unwrap_or("Tema fixo");
+            egui::ComboBox::from_id_salt("trAuto").width(180.0).selected_text(cur_a).show_ui(ui, |ui| {
+                for (v, n) in autos {
+                    if ui.selectable_label(u.p.tr_auto == v, n).clicked() {
+                        u.p.tr_auto = v;
+                        u.actions.push(Action::TrAutoChanged);
+                    }
+                }
+            });
+        });
+        if ui.checkbox(&mut u.p.tr_kick, "Começar a transição no próximo kick").changed() {
+            u.changed = true;
+        }
+        ui.label(RichText::new(&u.tr_info).small().color(DIM));
+    });
+
+    // ---------- áudio ----------
+    section(ui, "Fonte de áudio", true, |ui| {
+        let is_demo = u.p.audio.kind == "demo";
+        ui.horizontal(|ui| {
+            if ui.selectable_label(is_demo, "Demonstração").clicked() {
+                u.actions.push(Action::SetSource(Source::Demo));
+            }
+            if ui.button("Atualizar lista").clicked() {
+                u.actions.push(Action::RefreshDevices);
+            }
+        });
+        let sel_text = if is_demo { "escolha um dispositivo…".to_string() } else { u.p.audio.device.clone() };
+        egui::ComboBox::from_id_salt("dev").width(350.0).selected_text(sel_text).show_ui(ui, |ui| {
+            ui.label(RichText::new("Saídas (captura do que toca nelas)").color(DIM).small());
+            for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Loopback) {
+                let on = !is_demo && u.p.audio.kind == "loopback" && u.p.audio.device == d.name;
+                let t = format!("{}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
+                if ui.selectable_label(on, t).clicked() {
+                    u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Loopback, name: d.name.clone() }));
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new("Entradas (mic, VB-Cable…)").color(DIM).small());
+            for d in u.devices.iter().filter(|d| d.kind == DeviceKind::Input) {
+                let on = !is_demo && u.p.audio.kind == "input" && u.p.audio.device == d.name;
+                let t = format!("{}{}", d.name, if d.is_default { "  (padrão)" } else { "" });
+                if ui.selectable_label(on, t).clicked() {
+                    u.actions.push(Action::SetSource(Source::Device { kind: DeviceKind::Input, name: d.name.clone() }));
+                }
+            }
+        });
+        let st = u.status;
+        let lv = (u.sig.raw * 100.0).round() as i32;
+        let mut line = format!("Fonte: {}", if st.label.is_empty() { "—" } else { &st.label });
+        if !is_demo {
+            line += &format!(" · sinal {lv}%");
+            if st.silent_for > 1.0 {
+                line += " (nada chegando: a saída está parada?)";
+            }
+            if st.sample_rate > 0 {
+                line += &format!(" · {} Hz", st.sample_rate);
+            }
+        }
+        if u.sig.bpm > 0.0 && (is_demo || lv > 0) {
+            line += &format!(" · ~{} BPM", u.sig.bpm.round());
+        }
+        ui.label(RichText::new(line).small().color(DIM));
+        if let Some(e) = &st.error {
+            ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+        }
+    });
+
+    // ---------- cores e níveis ----------
+    section(ui, "Cores e níveis", true, |ui| {
+        let mut ch = false;
+        let (sig_b, sig_m, sig_h, sig_s) = (u.sig.bass, u.sig.mid, u.sig.high, u.sig.sn);
+        for (hex, name, v) in [(&mut u.p.cur.c_b, "Grave", sig_b), (&mut u.p.cur.c_m, "Médio", sig_m), (&mut u.p.cur.c_h, "Agudo", sig_h)] {
+            ui.horizontal(|ui| {
+                let c = color_edit(ui, hex, &mut ch);
+                // cor preta some no medidor: usa um cinza
+                let mc = if c.r() as u16 + c.g() as u16 + c.b() as u16 > 60 { c } else { Color32::GRAY };
+                meter(ui, name, v, mc);
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(30.0);
+            meter(ui, "Caixa", sig_s, Color32::from_rgb(0xf1, 0xec, 0xf7));
+        });
+        u.changed |= ch;
+    });
+
+    // ---------- efeitos ----------
+    section(ui, "Efeitos", true, |ui| {
+        let extra = cur.def().extra;
+        for (k, label, band, min, max, step) in FX {
+            let Some(v) = u.p.cur.get_mut(k) else { continue };
+            let name = if k == "solar" { format!("Extra: {extra}") } else { label.to_string() };
+            ui.horizontal(|ui| {
+                ui.label(&name);
+                if !band.is_empty() {
+                    ui.label(RichText::new(band).small().color(band_color(band)));
+                }
+            });
+            let s = egui::Slider::new(v, min..=max).step_by(step as f64);
+            let s = if step >= 1.0 { s.custom_formatter(|v, _| if v < 2.0 { "off".into() } else { format!("{v:.0}") }) } else { s.custom_formatter(|v, _| format!("{:.0}%", v * 100.0)) };
+            if ui.add(s).changed() {
                 u.changed = true;
             }
         }
     });
-    if ui.checkbox(&mut u.p.speed, "Velocidade do GIF/vídeo acompanha o grave").changed() {
-        u.changed = true;
-    }
+
+    // ---------- sensibilidade ----------
+    section(ui, "Sensibilidade", false, |ui| {
+        for (v, name, band) in [(&mut u.p.s_b, "Grave", "grave"), (&mut u.p.s_m, "Médio", "médio"), (&mut u.p.s_h, "Agudo", "agudo")] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name).color(band_color(band)));
+                if ui.add(egui::Slider::new(v, 0.2..=3.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                    u.changed = true;
+                }
+            });
+        }
+    });
+
+    // ---------- saída ----------
+    section(ui, "Saída (projetor / TV no HDMI)", true, |ui| {
+        let sel = if u.p.output.monitor.is_empty() { "automático (a outra tela)".to_string() } else { label_of(u.monitors, &u.p.output.monitor) };
+        egui::ComboBox::from_id_salt("mon").width(350.0).selected_text(sel).show_ui(ui, |ui| {
+            if ui.selectable_label(u.p.output.monitor.is_empty(), "automático (a outra tela)").clicked() {
+                u.actions.push(Action::SetMonitor(String::new()));
+            }
+            for m in u.monitors {
+                if ui.selectable_label(u.p.output.monitor == m.name, &m.label).clicked() {
+                    u.actions.push(Action::SetMonitor(m.name.clone()));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let txt = if u.p.output.fullscreen { "Sair da tela cheia (F)" } else { "Tela cheia no projetor (F)" };
+            if ui.button(txt).clicked() {
+                u.actions.push(Action::ToggleFullscreen);
+            }
+            let q = [(0.5, "leve"), (0.75, "média"), (1.0, "alta"), (1.5, "máxima")];
+            let cur_q = q.iter().find(|x| (x.0 - u.p.q).abs() < 0.01).map(|x| x.1).unwrap_or("alta");
+            egui::ComboBox::from_id_salt("q").selected_text(format!("Qualidade {cur_q}")).show_ui(ui, |ui| {
+                for (v, n) in q {
+                    if ui.selectable_label((v - u.p.q).abs() < 0.01, n).clicked() {
+                        u.p.q = v;
+                        u.actions.push(Action::QualityChanged);
+                    }
+                }
+            });
+        });
+        let saida = match u.out_monitor {
+            Some(m) => format!(
+                "Saída em tela cheia em {} · renderizando {}×{} ({:.0} fps)",
+                u.monitors.iter().find(|x| x.name.trim_start_matches(r"\\.\") == m).map(|x| x.label.as_str()).unwrap_or(m),
+                u.stats.render_w,
+                u.stats.render_h,
+                u.stats.fps
+            ),
+            None => format!("Saída em janela · renderizando {}×{}", u.stats.render_w, u.stats.render_h),
+        };
+        ui.label(RichText::new(saida).small().color(if u.out_monitor.is_some() { CH } else { DIM }));
+        if ui.checkbox(&mut u.p.output.keep_awake, "Não deixar o Windows apagar a tela durante o set").changed() {
+            u.actions.push(Action::KeepAwake);
+        }
+        ui.label(RichText::new("Use o Windows em modo Estender (Win+P). O visual fica limpo no projetor e o painel só no notebook. Se o cabo cair, a saída volta para uma janela e retorna sozinha.").small().color(DIM));
+    });
+
+    // ---------- Ableton Link ----------
+    section(ui, "Sincronia (Ableton Link)", true, |ui| {
+        if !u.link_built {
+            ui.label(RichText::new("Este executável foi compilado sem o Link (falta CMake/LLVM). Usando o BPM do áudio.").small().color(DIM));
+        } else {
+            if ui.checkbox(&mut u.p.link.enabled, "Seguir o BPM e a batida do Link (Rekordbox)").changed() {
+                u.changed = true;
+            }
+            let li = u.li;
+            let txt = if !li.enabled {
+                "Link desligado: BPM e batidas vêm do áudio.".to_string()
+            } else if li.active() {
+                let bar = (li.beat.floor() as i64).div_euclid(4) + 1;
+                let beat_in_bar = (li.beat.floor() as i64).rem_euclid(4) + 1;
+                format!(
+                    "{} {} · {:.1} BPM · compasso {bar} tempo {beat_in_bar}{}",
+                    li.peers,
+                    if li.peers == 1 { "app na sessão" } else { "apps na sessão" },
+                    li.bpm,
+                    if li.playing { "" } else { " (parado)" }
+                )
+            } else {
+                "Ninguém na sessão: usando o BPM do áudio. No Rekordbox (Performance), ligue o botão LINK.".to_string()
+            };
+            ui.label(RichText::new(txt).small().color(if li.active() { CH } else { DIM }));
+            if li.active() {
+                // quatro tempos do compasso acendendo
+                ui.horizontal(|ui| {
+                    let cur = (li.beat.floor() as i64).rem_euclid(4);
+                    for i in 0..4 {
+                        let on = i == cur;
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 3.0, if on { if i == 0 { CB } else { CH } } else { Color32::from_white_alpha(25) });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Compensação de latência");
+                if ui.add(egui::Slider::new(&mut u.p.link.latency_ms, 0.0..=120.0).suffix(" ms")).on_hover_text("Adianta a batida do Link pelo tempo entre renderizar e a imagem sair no projetor.").changed() {
+                    u.changed = true;
+                }
+            });
+        }
+    });
+
+    // ---------- drop ----------
+    section(ui, "Build-up e drop (detectados no áudio)", false, |ui| {
+        if ui.checkbox(&mut u.p.drop_fx.enabled, "Tensão no build-up e explosão no drop").changed() {
+            u.changed = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Força");
+            if ui.add(egui::Slider::new(&mut u.p.drop_fx.strength, 0.0..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed() {
+                u.changed = true;
+            }
+        });
+        if ui.checkbox(&mut u.p.drop_fx.theme_on_drop, "No drop, trocar de tema (queima de flash)").changed() {
+            u.changed = true;
+        }
+        meter(ui, "Tensão", u.sig.tension, CB);
+        ui.label(RichText::new(format!("Drops detectados nesta sessão: {}", u.sig.drops)).small().color(DIM));
+    });
+
+    // ---------- FLX4 ----------
+    section(ui, "DDJ-FLX4", true, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Procurar de novo").clicked() {
+                u.actions.push(Action::MidiRescan);
+            }
+            if ui.button("Ver mapa da FLX4").clicked() {
+                *u.show_map = !*u.show_map;
+            }
+        });
+        ui.label(RichText::new(u.midi_status).small().color(DIM));
+        if let Some(e) = u.midi_error {
+            ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+        }
+        let mon = u.ctl.monitor_text();
+        if !mon.is_empty() {
+            ui.label(RichText::new(mon).small().monospace());
+        }
+        if ui.checkbox(&mut u.p.xf_themes, "Crossfader mistura dois temas").changed() {
+            u.actions.push(Action::XfChanged);
+        }
+        ui.horizontal(|ui| {
+            for (key, side, salt) in [(&mut u.p.xf_a, "Esquerda", "xfA"), (&mut u.p.xf_b, "Direita", "xfB")] {
+                let name = ThemeId::from_key(key).map(|t| t.def().name).unwrap_or("?");
+                egui::ComboBox::from_id_salt(salt).width(160.0).selected_text(format!("{side}: {name}")).show_ui(ui, |ui| {
+                    for t in ORDER {
+                        if ui.selectable_label(key == t.key(), t.def().name).clicked() {
+                            *key = t.key().to_string();
+                            u.actions.push(Action::XfChanged);
+                        }
+                    }
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Exportar mapeamento").clicked() {
+                u.actions.push(Action::MidiExport);
+            }
+            if ui.button("Importar").clicked() {
+                u.actions.push(Action::MidiImport);
+            }
+        });
+        ui.label(RichText::new("O mapeamento fica salvo na config. O arquivo pulso-ddj-flx4.json é o mesmo da versão web.").small().color(DIM));
+    });
+
+    // ---------- mídia ----------
+    section(ui, "Mídias", true, |ui| {
+        if !u.ffmpeg_ok {
+            ui.label(RichText::new("ffmpeg não encontrado: vídeo e webcam ficam desligados (winget install Gyan.FFmpeg).").small().color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Adicionar imagens, GIFs e vídeos…").clicked() {
+                u.actions.push(Action::OpenMedia);
+            }
+        });
+        ui.horizontal(|ui| {
+            let cam = u.p.camera.clone().unwrap_or_else(|| "webcam padrão".into());
+            egui::ComboBox::from_id_salt("cam").width(220.0).selected_text(cam).show_ui(ui, |ui| {
+                if u.cameras.is_empty() {
+                    ui.label(RichText::new("Clique em Procurar câmeras").small().color(DIM));
+                }
+                for c in u.cameras {
+                    if ui.selectable_label(u.p.camera.as_deref() == Some(c.as_str()), c).clicked() {
+                        u.actions.push(Action::Webcam(Some(c.clone())));
+                    }
+                }
+            });
+            if ui.button("Webcam (W)").clicked() {
+                u.actions.push(Action::Webcam(None));
+            }
+            if ui.small_button("Procurar câmeras").clicked() {
+                u.actions.push(Action::RefreshCameras);
+            }
+        });
+        if ui.checkbox(&mut u.p.mirror, "Espelhar webcam").changed() {
+            u.changed = true;
+        }
+        if u.media.is_empty() {
+            ui.label(RichText::new("Sem mídia: fundo procedural do tema. Também dá para arrastar arquivos para as janelas.").small().color(DIM));
+        } else {
+            egui::Grid::new("midias").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
+                for (i, m) in u.media.iter().enumerate() {
+                    let size = egui::vec2(112.0, 70.0);
+                    ui.vertical(|ui| {
+                        let r = match m.tex {
+                            Some(t) => ui.add(egui::Image::new((t, size)).sense(egui::Sense::click()).corner_radius(6.0)),
+                            None => ui.add_sized(size, egui::Button::new(m.kind)),
+                        };
+                        if m.current {
+                            ui.painter().rect_stroke(r.rect, 6.0, egui::Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside);
+                        }
+                        if r.on_hover_text(&m.name).clicked() {
+                            u.actions.push(Action::MediaSelect(i));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(m.kind).small().color(DIM));
+                            if ui.small_button("×").on_hover_text(format!("Remover {}", m.name)).clicked() {
+                                u.actions.push(Action::MediaRemove(i));
+                            }
+                        });
+                    });
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("◀ Anterior").clicked() {
+                    u.actions.push(Action::MediaStep(-1));
+                }
+                if ui.button("Próxima ▶").clicked() {
+                    u.actions.push(Action::MediaStep(1));
+                }
+            });
+        }
+        if let Some(e) = u.media_error {
+            ui.label(RichText::new(e).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+        }
+        let autos = [(0, "Troca automática desligada"), (4, "Trocar a cada 4 batidas"), (8, "Trocar a cada 8 batidas"), (16, "Trocar a cada 16 batidas"), (32, "Trocar a cada 32 batidas")];
+        let cur_a = autos.iter().find(|a| a.0 == u.p.auto).map(|a| a.1).unwrap_or(autos[0].1);
+        egui::ComboBox::from_id_salt("mediaAuto").width(250.0).selected_text(cur_a).show_ui(ui, |ui| {
+            for (v, n) in autos {
+                if ui.selectable_label(u.p.auto == v, n).clicked() {
+                    u.p.auto = v;
+                    u.changed = true;
+                }
+            }
+        });
+        if ui.checkbox(&mut u.p.speed, "Velocidade do GIF/vídeo acompanha o grave").changed() {
+            u.changed = true;
+        }
+    });
 
     ui.separator();
     ui.label(RichText::new("Atalhos: H painel · F tela cheia · ← → mídia · 1–4 temas (Shift = corte seco) · K caleidoscópio · W webcam").small().color(DIM));
@@ -852,6 +958,25 @@ fn flx_window(ctx: &egui::Context, u: &mut UiCtx) {
     if !open {
         *u.show_map = false;
         u.ctl.learning = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Símbolos usados no painel e no mapa da FLX4 precisam existir nas fontes do egui
+    /// (senão aparecem como um quadradinho, como aconteceu com ● e ■).
+    #[test]
+    fn simbolos_do_painel_existem_na_fonte() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = egui::FontId::proportional(14.0);
+        let mut faltando = vec![];
+        for c in ['×', '◀', '▶', '✔', '·', '–', 'é', 'ç', 'ã'] {
+            if !ctx.fonts_mut(|f| f.has_glyphs(&font, &c.to_string())) {
+                faltando.push(c);
+            }
+        }
+        assert!(faltando.is_empty(), "sem glifo: {faltando:?}");
     }
 }
 

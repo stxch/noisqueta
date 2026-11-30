@@ -2,6 +2,7 @@
 //! barramento de sinais e configuração em JSON.
 
 pub mod params;
+pub mod presets;
 pub mod signals;
 pub mod themes;
 pub mod transition;

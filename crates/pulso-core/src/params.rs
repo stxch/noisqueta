@@ -185,6 +185,8 @@ pub struct Params {
     /// Última webcam usada (nome do DirectShow).
     pub camera: Option<String>,
     pub rec: RecConfig,
+    /// Presets por tema (ver `presets.rs`).
+    pub presets: crate::presets::PresetMap,
 }
 
 impl Default for Params {
@@ -214,6 +216,7 @@ impl Default for Params {
             drop_fx: DropConfig::default(),
             camera: None,
             rec: RecConfig::default(),
+            presets: Default::default(),
         }
     }
 }
