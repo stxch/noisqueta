@@ -17,6 +17,9 @@ pub enum ThemeId {
     Pressao,
     Reticula,
     Fosforo,
+    Subsolo,
+    Estilhaco,
+    Sangria,
 }
 
 impl ThemeId {
@@ -35,6 +38,9 @@ impl ThemeId {
             ThemeId::Pressao => "pressao",
             ThemeId::Reticula => "reticula",
             ThemeId::Fosforo => "fosforo",
+            ThemeId::Subsolo => "subsolo",
+            ThemeId::Estilhaco => "estilhaco",
+            ThemeId::Sangria => "sangria",
         }
     }
     pub fn from_key(k: &str) -> Option<Self> {
@@ -51,7 +57,7 @@ impl ThemeId {
 
 /// Ordem dos temas: teclas 1–9 e 0 para os dez primeiros (os 4 primeiros vêm
 /// do index.html; 5–0 é a família Câmera); os seguintes só pelo painel.
-pub const ORDER: [ThemeId; 13] = [
+pub const ORDER: [ThemeId; 16] = [
     ThemeId::Xerox,
     ThemeId::Simas,
     ThemeId::Analog,
@@ -65,6 +71,9 @@ pub const ORDER: [ThemeId; 13] = [
     ThemeId::Pressao,
     ThemeId::Reticula,
     ThemeId::Fosforo,
+    ThemeId::Subsolo,
+    ThemeId::Estilhaco,
+    ThemeId::Sangria,
 ];
 
 pub struct ThemeDef {
@@ -81,7 +90,7 @@ fn tp(cb: &str, cm: &str, ch: &str, zoom: f32, warp: f32, rgb: f32, glitch: f32,
     ThemeParams { c_b: cb.into(), c_m: cm.into(), c_h: ch.into(), zoom, warp, rgb, glitch, solar, mix, trail, spin, flash, kal, grain, contrast }
 }
 
-pub static THEMES: [ThemeDef; 13] = [
+pub static THEMES: [ThemeDef; 16] = [
     ThemeDef {
         id: ThemeId::Xerox,
         name: "Xerox",
@@ -185,6 +194,30 @@ pub static THEMES: [ThemeDef; 13] = [
         extra: "Poucos níveis de brilho",
         desc: "Monitor CRT monocromático: curvatura de tubo, linhas de varredura, máscara de fósforo e persistência. O grave entorta o tubo, o médio desloca o feixe, o agudo interfere nas linhas, a caixa perde o sincronismo, o kick engrossa o traço e o drop sincroniza de novo.",
         d: || tp("#010603", "#1a7a2a", "#9dff8a", 0.8, 0.6, 0.6, 0.4, 0.3, 1.0, 0.4, 0.0, 0.04, 0.0, 0.0, 0.1),
+    },
+    ThemeDef {
+        id: ThemeId::Subsolo,
+        name: "Subsolo",
+        genres: "techno sombrio, minimal, hard techno",
+        extra: "Fumaça",
+        desc: "Porão de festa: escuro quase total, um tubo de LED de uma cor varrendo a cena e fumaça baixa. A imagem só aparece onde a luz bate. O kick acende o tubo, a caixa pisca o fundo, o build-up abaixa o teto e o drop acende tudo.",
+        d: || tp("#030304", "#3a1550", "#c86bff", 0.9, 0.5, 0.5, 0.5, 0.3, 0.9, 0.3, 0.0, 0.05, 0.0, 0.05, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Estilhaco,
+        name: "Estilhaço",
+        genres: "DnB, jungle, hard techno, dubstep",
+        extra: "Tamanho dos cacos",
+        desc: "Vidro quebrado por cima da imagem: cacos deslocam e giram a cena. O kick trinca, a caixa troca o padrão, o build-up junta os cacos e o drop explode tudo para fora.",
+        d: || tp("#050507", "#5c6670", "#e8eef2", 0.8, 0.6, 0.6, 0.5, 0.4, 0.8, 0.2, 0.0, 0.04, 0.0, 0.0, 0.15),
+    },
+    ThemeDef {
+        id: ThemeId::Sangria,
+        name: "Sangria",
+        genres: "grime, 140, UKG, funk",
+        extra: "Escorrido (menos viscoso)",
+        desc: "Tinta escorrendo: a imagem vira impressão de uma cor que sangra para baixo. O grave aumenta o escorrido, o kick pinga gotas, a caixa borra de lado, o build-up deixa tudo escorrer e o drop lava a imagem de volta.",
+        d: || tp("#0a0404", "#8a0f14", "#efe6dc", 0.8, 0.5, 0.5, 0.5, 0.3, 0.85, 0.3, 0.0, 0.04, 0.0, 0.0, 0.1),
     },
 ];
 
