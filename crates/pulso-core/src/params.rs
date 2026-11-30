@@ -83,11 +83,13 @@ pub struct OutputConfig {
     /// Limite de quadros por segundo da saída (0 = o da tela). 60 estável vale
     /// mais que oscilar entre 60 e 144, e alivia notebooks com vídeo integrado.
     pub max_fps: u32,
+    /// Já passou pela troca do padrão para 60 fps (versões antigas usavam 0).
+    pub fps60: bool,
 }
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true, max_fps: 0 }
+        Self { monitor: String::new(), size: None, fullscreen: true, keep_awake: true, max_fps: 60, fps60: true }
     }
 }
 
@@ -445,6 +447,13 @@ impl Params {
     }
 
     fn sanitize(&mut self) {
+        // padrão novo: 60 fps (144 fps gastava CPU/GPU à toa ao lado do Rekordbox)
+        if !self.output.fps60 {
+            self.output.fps60 = true;
+            if self.output.max_fps == 0 {
+                self.output.max_fps = 60;
+            }
+        }
         // lista do Beat FX antiga (antes dos 22 do Rekordbox): troca pela nova, no Reverb
         if !self.fxmap.beat.contains(&crate::fxmap::SoundFx::Robot) {
             self.fxmap.beat = crate::fxmap::SoundFx::BEAT_UNLOCKED.to_vec();

@@ -193,6 +193,8 @@ pub struct App {
     sig: Signals,
     last: Instant,
     last_ctrl: Instant,
+    /// Painel em foco: 30 fps; atrás do Rekordbox ou minimizado: 8 fps.
+    ctrl_focused: bool,
     stats: Stats,
     acc: (u32, f32, f32, Instant), // quadros, soma ms, pior ms, início da janela
     monitors: Vec<MonInfo>,
@@ -337,6 +339,7 @@ impl App {
             sig: Signals::default(),
             last: now,
             last_ctrl: now,
+            ctrl_focused: true,
             stats: Stats::default(),
             acc: (0, 0.0, 0.0, now),
             monitors: vec![],
@@ -1940,7 +1943,8 @@ impl App {
         self.prof[3] += 1.0;
 
         // painel a ~30 fps
-        if self.last_ctrl.elapsed() >= Duration::from_millis(33) {
+        let ctrl_dt = if self.ctrl_focused { 33 } else { 125 };
+        if self.last_ctrl.elapsed() >= Duration::from_millis(ctrl_dt) {
             self.last_ctrl = Instant::now();
             let t_ui = Instant::now();
             self.draw_ctrl();
@@ -2229,6 +2233,7 @@ impl ApplicationHandler for App {
             // fechar a janela de saída (Alt+F4 sem querer no projetor) não encerra o set:
             // só a janela do painel fecha o Pulso
             WindowEvent::CloseRequested if is_ctrl => self.shutdown(el),
+            WindowEvent::Focused(f) if is_ctrl => self.ctrl_focused = *f,
             WindowEvent::CloseRequested => {
                 if self.p.output.fullscreen {
                     self.toggle_fullscreen();
