@@ -3,6 +3,7 @@
 
 mod app;
 mod output;
+mod clips;
 mod recorder;
 mod snapshot;
 mod ui;

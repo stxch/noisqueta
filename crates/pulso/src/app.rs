@@ -251,6 +251,9 @@ pub struct App {
     drop_now: bool,
     qr: Option<egui::TextureHandle>,
     cams_started: bool,
+    /// Momentos anotados na gravação (para os cortes curtos).
+    rec_events: Vec<crate::clips::Event>,
+    last_tension_hi: bool,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -357,6 +360,8 @@ impl App {
             drop_now: false,
             qr: None,
             cams_started: false,
+            rec_events: Vec::new(),
+            last_tension_hi: false,
         }
     }
 
@@ -624,7 +629,15 @@ impl App {
             }
             self.pip_stream = None;
             log::info!("gravação parada: {:.0} s, {} quadros", r.elapsed().as_secs_f32(), r.stats.written.load(std::sync::atomic::Ordering::Relaxed));
-            r.stop(self.rec_finish.clone());
+            let clips = self.p.rec.clips.then(|| {
+                let mut themes: Vec<String> = self.rec_events.iter().filter_map(|e| e.kind.strip_prefix("tema:").map(String::from)).collect();
+                themes.push(self.p.theme.clone());
+                (
+                    std::mem::take(&mut self.rec_events),
+                    crate::clips::ClipOpts { secs: self.p.rec.clip_secs.clamp(5.0, 60.0), tags: self.p.rec.tags.clone(), themes },
+                )
+            });
+            r.stop(self.rec_finish.clone(), clips);
             return;
         }
         let opts = self.rec_options();
@@ -633,6 +646,7 @@ impl App {
         match recorder::Recorder::start(opts, self.audio.tap()) {
             Ok(r) => {
                 self.rec = Some(r);
+                self.rec_events.clear();
                 if let Ok(mut f) = self.rec_finish.lock() {
                     *f = recorder::Finish::Working(String::new());
                 }
@@ -738,7 +752,16 @@ impl App {
         }
     }
 
+    /// Anota um momento na gravação em andamento.
+    fn rec_event(&mut self, kind: String) {
+        if let Some(r) = &self.rec {
+            self.rec_events.push(crate::clips::Event { t: r.elapsed().as_secs_f32(), kind });
+        }
+    }
+
     fn cam_cut(&mut self, n: usize) {
+        let label = self.rig.cams.get(n).map(|c| c.label.clone()).unwrap_or_default();
+        self.rec_event(format!("camera:{label}"));
         self.director.set(n);
         self.cam_index = n as u32;
         self.cam_cut_at = Some(Instant::now());
@@ -771,23 +794,28 @@ impl App {
     /// Build-up e drop detectados no áudio: a tensão fecha a imagem (como cortar o
     /// grave no EQ) e o drop explode; opcionalmente troca de tema com queima de flash.
     fn apply_drop(&mut self) {
-        let d = &self.p.drop_fx;
+        let (enabled, strength, theme_on_drop) = (self.p.drop_fx.enabled, self.p.drop_fx.strength, self.p.drop_fx.theme_on_drop);
         let last = self.last_drops.replace(self.sig.drops);
-        if !d.enabled {
+        let dropped = last.is_some_and(|l| l != self.sig.drops);
+        if dropped {
+            // câmeras e cortes curtos usam o drop mesmo com o efeito desligado
+            self.drop_at = Some(Instant::now());
+            self.drop_now = true;
+            self.rec_event("drop".into());
+        }
+        if !enabled {
             return;
         }
-        let k = d.strength.clamp(0.0, 1.5);
+        let k = strength.clamp(0.0, 1.5);
         let ms = &mut self.ctl.ms;
         ms.tens = ms.tens.max(self.sig.tension * 0.85 * k.min(1.0));
-        if last.is_some_and(|l| l != self.sig.drops) {
+        if dropped {
             ms.boom = ms.boom.max(k.min(1.0));
             ms.hit = ms.hit.max(0.6 * k.min(1.0));
             self.ctl.beat_boost = 1.0;
             self.sig.beat = 1.0;
             log::info!("drop detectado ({})", self.sig.drops);
-            self.drop_at = Some(Instant::now());
-            self.drop_now = true;
-            if d.theme_on_drop && !self.xf.active && !self.hold {
+            if theme_on_drop && !self.xf.active && !self.hold {
                 let next = next_theme(self.p.theme_id(), 1);
                 let saved = std::mem::replace(&mut self.p.tr_mode, "0".into()); // queima de flash
                 self.tr.start(&mut self.p, next, false, self.sig.bpm);
@@ -1193,8 +1221,14 @@ impl App {
         let step = dt / 0.4;
         self.blackout = if self.blackout < target { (self.blackout + step).min(target) } else { (self.blackout - step).max(target) };
         self.tr.tick_link(dt, link_on.then_some(self.li.beat));
+        let hi = self.sig.tension > 0.35;
+        if hi && !self.last_tension_hi {
+            self.rec_event("buildup".into());
+        }
+        self.last_tension_hi = hi;
         if self.p.theme_id() != theme_before {
             self.dirty = true;
+            self.rec_event(format!("tema:{}", self.p.theme));
             if self.tr.active {
                 log::info!(
                     "transição {} → {}: {} ({:.2} s){}",

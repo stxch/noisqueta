@@ -123,11 +123,17 @@ pub struct RecConfig {
     pub sync_ms: f32,
     /// Além do MP4, guardar <nome> - video.mp4 e <nome> - audio.wav.
     pub tracks: bool,
+    /// Ao parar, gerar cortes 9:16 dos drops com legenda e hashtags.
+    pub clips: bool,
+    /// Duração de cada corte (s).
+    pub clip_secs: f32,
+    /// Hashtags fixas do DJ.
+    pub tags: String,
 }
 
 impl Default for RecConfig {
     fn default() -> Self {
-        Self { height: 1080, fps: 60, codec: "h264".into(), folder: String::new(), pip: false, sync_ms: 0.0, tracks: false }
+        Self { height: 1080, fps: 60, codec: "h264".into(), folder: String::new(), pip: false, sync_ms: 0.0, tracks: false, clips: true, clip_secs: 15.0, tags: String::new() }
     }
 }
 

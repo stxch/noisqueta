@@ -264,6 +264,31 @@ fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 u.changed = true;
             }
             ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut u.p.rec.clips, "Cortes 9:16 dos drops")
+                    .on_hover_text("Ao parar, gera até 3 vídeos em pé (Reels, TikTok, Shorts) começando 1,5 s antes de cada drop, mais uma legenda com hashtags.")
+                    .changed()
+                {
+                    u.changed = true;
+                }
+                if u.p.rec.clips {
+                    for s in [15.0f32, 30.0, 60.0] {
+                        if ui.selectable_label((u.p.rec.clip_secs - s).abs() < 0.5, format!("{s:.0} s")).clicked() {
+                            u.p.rec.clip_secs = s;
+                            u.changed = true;
+                        }
+                    }
+                }
+            });
+            if u.p.rec.clips {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("suas hashtags").small().color(DIM));
+                    if ui.add(egui::TextEdit::singleline(&mut u.p.rec.tags).hint_text("#seudj #suafesta").desired_width(220.0)).changed() {
+                        u.changed = true;
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
                 ui.label(RichText::new(&r.folder).small().color(DIM));
                 if ui.small_button("Mudar pasta").clicked() {
                     u.actions.push(Action::RecPickFolder);

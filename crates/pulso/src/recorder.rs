@@ -58,7 +58,7 @@ pub enum Finish {
     Failed(String),
 }
 
-fn no_window(c: &mut Command) -> &mut Command {
+pub(crate) fn no_window(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -310,7 +310,8 @@ impl Recorder {
     }
 
     /// Para e finaliza o MP4 numa thread; o estado vai para `finish`.
-    pub fn stop(mut self, finish: Arc<Mutex<Finish>>) {
+    pub fn stop(mut self, finish: Arc<Mutex<Finish>>, clips: Option<(Vec<crate::clips::Event>, crate::clips::ClipOpts)>) {
+        let total = self.elapsed().as_secs_f32();
         self.tap.set_on(false);
         self.stop.store(true, Ordering::Relaxed);
         self.frame_tx = None; // fecha o canal: a thread de vídeo termina e fecha o ffmpeg
@@ -332,6 +333,15 @@ impl Recorder {
                 *f = Finish::Working("Gerando o MP4…".into());
             }
             let r = finalize(&base, sync, tracks);
+            if let (Ok(mp4), Some((events, opts))) = (&r, &clips) {
+                if let Ok(mut f) = finish.lock() {
+                    *f = Finish::Working("Gerando os cortes 9:16…".into());
+                }
+                match crate::clips::make(mp4, events, total, opts) {
+                    Ok(v) => log::info!("cortes curtos: {} arquivo(s)", v.len()),
+                    Err(e) => errs.push(format!("cortes: {e:#}")),
+                }
+            }
             if let Ok(mut f) = finish.lock() {
                 *f = match r {
                     Ok(p) if errs.is_empty() => Finish::Done(p),
