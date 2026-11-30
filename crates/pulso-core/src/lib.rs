@@ -3,6 +3,7 @@
 
 pub mod director;
 pub mod fxmap;
+pub mod genre;
 pub mod library;
 pub mod params;
 pub mod presets;

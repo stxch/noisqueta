@@ -266,6 +266,8 @@ pub struct App {
     analysis: std::collections::HashMap<String, (f32, String, u64)>,
     analysis_rx: Option<std::sync::mpsc::Receiver<(String, Option<(f32, String, u64)>)>>,
     analysis_prog: (usize, usize),
+    /// Perfil de gênero vindo da faixa/playlist do set (chave).
+    auto_genre: &'static str,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -381,6 +383,7 @@ impl App {
             analysis: Default::default(),
             analysis_rx: None,
             analysis_prog: (0, 0),
+            auto_genre: "",
         }
     }
 
@@ -735,6 +738,14 @@ impl App {
     }
 
     /// Uma batida para a direção de câmeras (`b`: contagem do Link ou dos kicks).
+    /// Perfil de gênero em uso.
+    fn genre(&self) -> &'static pulso_core::genre::Profile {
+        if self.p.genre_auto && !self.auto_genre.is_empty() {
+            return pulso_core::genre::by_key(self.auto_genre);
+        }
+        pulso_core::genre::by_key(&self.p.genre)
+    }
+
     fn cam_beat(&mut self, b: u64) {
         self.beat_n = b;
         // blocos por tempo: avança na virada da frase (16 batidas)
@@ -925,6 +936,13 @@ impl App {
             self.p.style.intensity = 0.55 + e * 0.095;
             self.p.style.density = 0.6 + e * 0.07;
         }
+        // perfil de gênero: gênero do DJ > nome da playlist > gênero do Rekordbox
+        let rb = self.library.as_ref().and_then(|l| l.tracks.get(&id)).map(|t| t.genre.clone()).unwrap_or_default();
+        self.auto_genre = [pref.genre.as_str(), self.p.set.playlist.as_str(), rb.as_str()]
+            .iter()
+            .find_map(|t| pulso_core::genre::guess(t))
+            .map(|p| p.key)
+            .unwrap_or("");
         if let Some(t) = self.library.as_ref().and_then(|l| l.tracks.get(&id)) {
             self.flash_msg(format!("Tocando: {} — {}", t.name, t.artist));
         }
@@ -1484,7 +1502,9 @@ impl App {
         }
         self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
         self.apply_drop();
-        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale * self.p.style.speed.clamp(0.25, 2.0));
+        let gp = self.genre();
+        self.director.pace = gp.cut_pace;
+        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale * self.p.style.speed.clamp(0.25, 2.0) * gp.speed);
         // HOLD: a troca automática fica parada (a transição pedida à mão continua)
         let (tr_auto, media_auto) = (self.p.tr_auto, self.p.auto);
         if self.hold {
@@ -1579,11 +1599,17 @@ impl App {
             let v = hex_rgb(h);
             [v[0], v[1], v[2], 1.0]
         });
+        // perfil de gênero: pesa kick e caixa só no visual (o resto do app usa o sinal real)
+        let gp = self.genre();
+        let mut vs = self.sig;
+        let half = if gp.half_time && vs.beat_count % 2 == 1 { 0.35 } else { 1.0 };
+        vs.beat = (vs.beat * gp.kick * half).min(1.5);
+        vs.sn = (vs.sn * gp.snare).min(1.5);
         // crossfader misturando dois temas, ou uma transição em andamento
         let tr = if self.xf.active {
             Some(TrFrame {
                 from: self.xf.a,
-                from_tu: self.vis.theme_uniforms(&self.sig, &self.xf.a_params, mirror, tb),
+                from_tu: self.vis.theme_uniforms(&vs, &self.xf.a_params, mirror, tb),
                 mode: self.xf.mode,
                 p: self.xf.v,
                 t: self.vis.t % 3600.0,
@@ -1593,7 +1619,7 @@ impl App {
         } else {
             self.tr.active.then(|| TrFrame {
                 from: self.tr.from,
-                from_tu: self.vis.theme_uniforms(&self.sig, &self.tr.from_params, mirror, tb),
+                from_tu: self.vis.theme_uniforms(&vs, &self.tr.from_params, mirror, tb),
                 mode: self.tr.mode,
                 p: self.tr.eased(),
                 t: self.vis.t % 3600.0,
@@ -1601,7 +1627,7 @@ impl App {
                 c: colors,
             })
         };
-        let mut ou = self.vis.out_uniforms(&self.sig, tp, &self.ctl.ms);
+        let mut ou = self.vis.out_uniforms(&vs, tp, &self.ctl.ms);
         if link_on {
             // strobo do Beat FX preso à fase do Link, se couber nos 8 Hz
             let cyc = 1.0 / pulso_midi::preset::RATES[self.ctl.ms.fx.rate] as f64;
@@ -1624,8 +1650,16 @@ impl App {
         }
         ou.black = ou.black.max(self.blackout);
         let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true };
-        let mut tu = self.vis.theme_uniforms(&self.sig, tp, mirror, tb);
+        let mut tu = self.vis.theme_uniforms(&vs, tp, mirror, tb);
         crate::style::apply(&self.p.style, &mut tu, &mut ou);
+        tu.zoom *= gp.intensity;
+        tu.warp *= gp.intensity;
+        tu.trail = (tu.trail + gp.trail).min(0.95);
+        if gp.swing > 0.0 {
+            // contratempo: empurrão lateral alternado a cada kick
+            let side = if vs.beat_count % 2 == 0 { 1.0 } else { -1.0 };
+            ou.off[0] += gp.swing * 0.015 * vs.beat.min(1.0) * side;
+        }
         let lt = recorder::local_time();
         let since = |i: Option<Instant>| i.map(|x| x.elapsed().as_secs_f32()).unwrap_or(1.0e4);
         tu.ext = [
@@ -1755,6 +1789,7 @@ impl App {
         }
         let rec_folder = self.rec_folder().display().to_string();
         let set_ids = self.set_ids();
+        let (gname, gauto) = (self.genre().name, self.p.genre_auto && !self.auto_genre.is_empty());
         let Some(g) = self.gpu.as_mut() else { return };
         let device = g.renderer.device().clone();
         // preview acompanha o formato da saída
@@ -1915,6 +1950,8 @@ impl App {
                 pulso_core::director::Moment::Breakdown => "breakdown",
             },
             set: set_ui,
+            genre_now: gname,
+            genre_from_set: gauto,
         };
         let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
         let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);

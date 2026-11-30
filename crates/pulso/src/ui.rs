@@ -336,6 +336,22 @@ fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             }
         });
         ui.horizontal(|ui| {
+            ui.label("Gênero");
+            let cur = pulso_core::genre::by_key(&u.p.genre).name;
+            egui::ComboBox::from_id_salt("genero").selected_text(cur).width(170.0).show_ui(ui, |ui| {
+                for p in pulso_core::genre::PROFILES {
+                    if ui.selectable_label(u.p.genre == p.key, p.name).clicked() {
+                        u.p.genre = p.key.to_string();
+                        u.changed = true;
+                    }
+                }
+            });
+            if ui.checkbox(&mut u.p.genre_auto, "pela faixa").on_hover_text("Com a playlist do set, o perfil vem do gênero da faixa, do nome da playlist ou do gênero do Rekordbox.").changed() {
+                u.changed = true;
+            }
+        });
+        ui.label(RichText::new(format!("em uso: {}{} · muda o peso do kick e da caixa, a velocidade, o rastro e o ritmo dos cortes (half-time no 140, swing no UKG e no funk)", u.genre_now, if u.genre_from_set { " (da faixa)" } else { "" })).small().color(DIM));
+        ui.horizontal(|ui| {
             ui.label("Paleta");
             let cur = if u.p.style.palette.is_empty() { "a de cada tema".to_string() } else { u.p.style.palette.clone() };
             egui::ComboBox::from_id_salt("paleta").selected_text(cur).width(170.0).show_ui(ui, |ui| {
@@ -793,6 +809,9 @@ pub struct UiCtx<'a> {
     /// Momento da música para a direção (Groove, Build-up…).
     pub moment: &'static str,
     pub set: SetUi,
+    /// Perfil de gênero em uso (nome) e se veio da faixa/playlist.
+    pub genre_now: &'static str,
+    pub genre_from_set: bool,
 }
 
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);

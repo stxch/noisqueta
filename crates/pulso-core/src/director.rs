@@ -67,11 +67,13 @@ pub struct Director {
     drop_hold: u32,
     seed: u64,
     pub moment: Moment,
+    /// Multiplica o intervalo entre cortes (perfil de gênero).
+    pub pace: f32,
 }
 
 impl Default for Director {
     fn default() -> Self {
-        Self { cur: 0, beats_since_cut: 0, next_cut: 8, drop_hold: 0, seed: 0x5eed, moment: Moment::Groove }
+        Self { cur: 0, beats_since_cut: 0, next_cut: 8, drop_hold: 0, seed: 0x5eed, moment: Moment::Groove, pace: 1.0 }
     }
 }
 
@@ -220,7 +222,7 @@ impl Director {
     fn cut(&mut self, n: usize, beat: u64, tension: f32) -> Option<usize> {
         self.cur = n;
         self.beats_since_cut = 0;
-        self.next_cut = self.interval(self.moment, tension, beat);
+        self.next_cut = ((self.interval(self.moment, tension, beat) as f32 * self.pace.clamp(0.5, 3.0)).round() as u32).max(4);
         Some(n)
     }
 }

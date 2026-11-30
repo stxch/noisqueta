@@ -211,6 +211,10 @@ pub struct Params {
     pub fxmap: crate::fxmap::FxMap,
     /// Blocos do set (Abertura → Construção → Pico → Encerramento).
     pub blocks: BlocksConfig,
+    /// Perfil de gênero escolhido (chave de `genre::PROFILES`; vazio = neutro).
+    pub genre: String,
+    /// Com a playlist do set, o perfil vem do gênero da faixa/playlist.
+    pub genre_auto: bool,
 }
 
 /// Um trecho do set com estilo e temas próprios.
@@ -371,6 +375,8 @@ impl Default for Params {
             set: Default::default(),
             fxmap: Default::default(),
             blocks: Default::default(),
+            genre: String::new(),
+            genre_auto: true,
         }
     }
 }
