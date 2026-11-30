@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07090a">
+<title>NQT · câmera</title>
+<style>
+  :root { --bg:#07090a; --ink:#ecdcf0; --dim:#8c8296; --lil:#c9a3e0; --red:#ff2a3a; --line:#26222b; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: var(--bg); color: var(--ink); font: 15px/1.35 ui-monospace, Menlo, Consolas, monospace; height: 100%; }
+  body { display: flex; flex-direction: column; min-height: 100%; padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); gap: 12px; }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .09;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+  h1 { font: 900 30px/0.9 Impact, "Arial Black", sans-serif; letter-spacing: 1px; transform: rotate(-2deg); text-shadow: 3px 3px 0 #000, -1px 0 var(--lil); }
+  h1 small { display: block; font: 12px ui-monospace, monospace; color: var(--dim); transform: none; letter-spacing: 3px; margin-top: 6px; }
+  .view { position: relative; border: 1px solid var(--line); background: #000; aspect-ratio: 16/9; overflow: hidden; }
+  video { width: 100%; height: 100%; object-fit: cover; filter: grayscale(.4) contrast(1.1); }
+  .badge { position: absolute; top: 8px; left: 8px; font-size: 12px; letter-spacing: 2px; padding: 3px 7px; background: #000c; border: 1px solid var(--line); }
+  .badge.on { color: var(--red); border-color: var(--red); }
+  .badge.on::before { content: "● "; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  label { font-size: 11px; color: var(--dim); letter-spacing: 2px; text-transform: uppercase; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .roles button { flex: 1 1 40%; }
+  button, input { font: inherit; color: var(--ink); background: #111014; border: 1px solid var(--line); padding: 12px 10px; border-radius: 2px; }
+  button.sel { background: var(--ink); color: #000; border-color: var(--ink); font-weight: 700; }
+  button.go { background: var(--lil); color: #000; font-weight: 900; letter-spacing: 2px; border: 0; }
+  button.rec { background: #2a0a0e; border-color: var(--red); color: var(--red); }
+  button.rec.on { background: var(--red); color: #000; }
+  input { width: 100%; }
+  #st { font-size: 12px; color: var(--dim); min-height: 2.6em; }
+  .tag { color: var(--lil); }
+</style>
+</head>
+<body>
+  <h1>NOISQUETA<small>CÂMERA DO SET · NQT</small></h1>
+  <div class="view"><video id="v" playsinline muted autoplay></video><div id="badge" class="badge">PARADA</div></div>
+  <div>
+    <label>nome desta câmera</label>
+    <input id="name" maxlength="24" placeholder="ex.: cel do lucas">
+  </div>
+  <div>
+    <label>o que ela filma</label>
+    <div class="row roles" id="roles">
+      <button data-r="principal">Principal (o DJ)</button>
+      <button data-r="ddj">Controladora</button>
+      <button data-r="publico">Público</button>
+      <button data-r="secundaria">Secundária</button>
+    </div>
+  </div>
+  <div class="row">
+    <button class="go" id="go" style="flex:2">LIGAR CÂMERA</button>
+    <button id="flip" style="flex:1">virar ⟲</button>
+  </div>
+  <div class="row">
+    <button class="rec" id="rec" style="flex:1">gravar no celular também</button>
+  </div>
+  <div id="st">Escolha o que esta câmera filma e toque em LIGAR. Deixe a tela acesa e o app aberto.</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const id = localStorage.nqtId || (localStorage.nqtId = Math.random().toString(36).slice(2, 10));
+let role = localStorage.nqtRole || 'principal';
+let facing = localStorage.nqtFacing || 'environment';
+$('#name').value = localStorage.nqtName || '';
+let stream = null, running = false, lock = null, rec = null, chunks = [];
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d');
+function st(t) { $('#st').innerHTML = t; }
+function paintRoles() { document.querySelectorAll('#roles button').forEach(b => b.classList.toggle('sel', b.dataset.r === role)); }
+paintRoles();
+$('#roles').onclick = (e) => { const r = e.target.dataset.r; if (r) { role = r; localStorage.nqtRole = r; paintRoles(); } };
+$('#name').oninput = () => localStorage.nqtName = $('#name').value;
+async function open() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false });
+  $('#v').srcObject = stream;
+  await $('#v').play();
+}
+async function wake() { try { lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) wake(); });
+async function loop() {
+  const v = $('#v');
+  let sent = 0, t0 = performance.now(), fails = 0;
+  while (running) {
+    const w = 960, h = Math.round(w * (v.videoHeight || 9) / (v.videoWidth || 16));
+    if (v.videoWidth) {
+      canvas.width = w; canvas.height = h;
+      ctx.drawImage(v, 0, 0, w, h);
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.62));
+      const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular' });
+      try {
+        const r = await fetch('/frame?' + q, { method: 'POST', body: blob, cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        sent++; fails = 0;
+      } catch (e) {
+        fails++;
+        st('Sem conexão com o notebook (' + fails + '). Confira se está no mesmo Wi-Fi.');
+        await new Promise(r => setTimeout(r, 500));
+      }
+      const dt = (performance.now() - t0) / 1000;
+      if (dt > 2) { st('<span class="tag">ao vivo</span> · ' + (sent / dt).toFixed(0) + ' quadros/s · ' + role); sent = 0; t0 = performance.now(); }
+    }
+    await new Promise(r => setTimeout(r, 40));
+  }
+}
+$('#go').onclick = async () => {
+  if (running) { running = false; $('#go').textContent = 'LIGAR CÂMERA'; $('#badge').textContent = 'PARADA'; $('#badge').classList.remove('on'); if (lock) lock.release(); return; }
+  try { await open(); } catch (e) { st('Não consegui abrir a câmera: ' + e.message + '. Aceite a permissão de câmera.'); return; }
+  running = true; wake();
+  $('#go').textContent = 'PARAR'; $('#badge').textContent = 'AO VIVO'; $('#badge').classList.add('on');
+  loop();
+};
+$('#flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; localStorage.nqtFacing = facing; if (stream) { try { await open(); } catch (e) {} } };
+$('#rec').onclick = async () => {
+  if (rec) { rec.stop(); return; }
+  if (!stream) { try { await open(); } catch (e) { st('Abra a câmera primeiro.'); return; } }
+  chunks = [];
+  const mime = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8e6 } : {});
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  rec.onstop = async () => {
+    $('#rec').classList.remove('on'); $('#rec').textContent = 'gravar no celular também';
+    const blob = new Blob(chunks, { type: rec.mimeType }); rec = null;
+    st('Mandando a gravação (' + (blob.size / 1e6).toFixed(0) + ' MB) para o notebook…');
+    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular', ext });
+    try { const r = await fetch('/upload?' + q, { method: 'POST', body: blob }); st(r.ok ? 'Gravação salva no notebook, na pasta das gravações.' : 'O notebook recusou a gravação (' + r.status + ').'); }
+    catch (e) { st('Falhou ao mandar a gravação. Ela não foi salva no notebook.'); }
+  };
+  rec.start(1000); wake();
+  $('#rec').classList.add('on'); $('#rec').textContent = '■ parar e mandar';
+};
+</script>
+</body>
+</html>

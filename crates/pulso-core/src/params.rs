@@ -195,6 +195,28 @@ pub struct Params {
     pub presets: crate::presets::PresetMap,
     /// Segurança visual (o limitador de flash está sempre ligado).
     pub safety: SafetyConfig,
+    /// Câmeras do set e direção automática.
+    pub cams: CamsConfig,
+}
+
+/// Câmeras do set: webcams guardadas (reabertas ao iniciar), celular e direção.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CamsConfig {
+    /// Direção automática: corta entre as câmeras no tempo da música.
+    pub auto: bool,
+    /// Webcams do notebook (nome do DirectShow) e o papel de cada uma.
+    pub webcams: Vec<(String, crate::director::Role)>,
+    /// Servidor da câmera do celular ligado na abertura.
+    pub phone: bool,
+    /// Picture-in-picture da segunda câmera na gravação.
+    pub pip_second: bool,
+}
+
+impl Default for CamsConfig {
+    fn default() -> Self {
+        Self { auto: true, webcams: Vec::new(), phone: false, pip_second: true }
+    }
 }
 
 /// Safe Mode: 2 flashes por segundo em vez de 3, flash e explosão bem mais
@@ -234,6 +256,7 @@ impl Default for Params {
             rec: RecConfig::default(),
             presets: Default::default(),
             safety: Default::default(),
+            cams: Default::default(),
         }
     }
 }

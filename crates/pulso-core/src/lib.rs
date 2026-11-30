@@ -1,6 +1,7 @@
 //! Tipos compartilhados do Pulso: temas, parâmetros (mesmas chaves do `index.html`),
 //! barramento de sinais e configuração em JSON.
 
+pub mod director;
 pub mod params;
 pub mod presets;
 pub mod signals;

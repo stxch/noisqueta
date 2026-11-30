@@ -41,6 +41,86 @@ pub struct RecUi {
     pub folder: String,
 }
 
+/// Câmeras do set: webcams, celulares, papel de cada uma e a direção automática.
+fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    use pulso_core::director::Role;
+    section(ui, "Câmeras do set", true, |ui| {
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut u.p.cams.auto, "Direção automática")
+                .on_hover_text("Corta entre as câmeras sempre no tempo 1, pelo papel de cada uma: no groove alterna com calma, no build-up aproxima na controladora, no drop abre no público. Travar (T) segura a câmera; C corta na mão.")
+                .changed()
+            {
+                u.changed = true;
+            }
+            if !u.cams.is_empty() {
+                ui.label(RichText::new(format!("momento: {}", u.moment)).small().color(DIM));
+            }
+        });
+        if u.cams.is_empty() {
+            ui.label(RichText::new("Nenhuma câmera ainda. Adicione a webcam do notebook ou ligue a câmera do celular. Com câmeras, os temas 5–0 (família Câmera) usam a imagem delas.").small().color(DIM));
+        }
+        for (i, c) in u.cams.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let (dot, col) = if c.alive { ("●", Color32::from_rgb(0x6c, 0xf0, 0x9a)) } else { ("○", DIM) };
+                ui.label(RichText::new(dot).color(col));
+                let mut name = RichText::new(format!("{}{}", if c.phone { "cel · " } else { "" }, c.label));
+                if c.on_air {
+                    name = name.strong().color(Color32::WHITE);
+                }
+                ui.label(name);
+                egui::ComboBox::from_id_salt(("papel", i)).selected_text(c.role.label()).width(110.0).show_ui(ui, |ui| {
+                    for r in Role::ALL {
+                        if ui.selectable_label(c.role == r, r.label()).clicked() {
+                            u.actions.push(Action::CamRole(i, r));
+                        }
+                    }
+                });
+                let air = egui::Button::new(RichText::new(if c.on_air { "NO AR" } else { "pôr no ar" }).small().strong()).fill(if c.on_air { Color32::from_rgb(0xff, 0x33, 0x44) } else { Color32::from_white_alpha(14) });
+                if ui.add(air).clicked() {
+                    u.actions.push(Action::CamCut(i));
+                }
+                if ui.small_button("×").on_hover_text("tirar esta câmera").clicked() {
+                    u.actions.push(Action::CamRemove(i));
+                }
+            });
+        }
+        // webcams do notebook ainda não adicionadas
+        let free: Vec<String> = u.cameras.iter().filter(|n| !u.cams.iter().any(|c| !c.phone && &c.label == *n)).cloned().collect();
+        if !free.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("adicionar:").small().color(DIM));
+                for n in free {
+                    let role = if u.cams.is_empty() { Role::Principal } else { Role::Ddj };
+                    if ui.small_button(format!("+ {n}")).on_hover_text(format!("entra como {}", role.label())).clicked() {
+                        u.actions.push(Action::CamAdd(n, role));
+                    }
+                }
+            });
+        }
+        ui.add_space(4.0);
+        match (&u.phone_url, u.qr) {
+            (Some(url), qr) => {
+                ui.horizontal(|ui| {
+                    if let Some(q) = qr {
+                        ui.image((q, egui::vec2(132.0, 132.0)));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Câmera do celular").strong());
+                        ui.label(RichText::new(url).monospace().color(CH));
+                        ui.label(RichText::new("1. Celular no mesmo Wi-Fi do notebook.\n2. Aponte a câmera para o QR (ou digite o endereço).\n3. Aceite o aviso de segurança uma vez (o certificado é do próprio NOISQUETA).\n4. Escolha o que o celular filma e toque em LIGAR.\nSe o Windows perguntar, libere o NOISQUETA na rede privada.").small().color(DIM));
+                    });
+                });
+            }
+            (None, _) => {
+                if ui.button("Ligar câmera do celular").on_hover_text("Abre uma página no Wi-Fi local para celulares virarem câmeras do set (sem instalar nada).").clicked() {
+                    u.actions.push(Action::PhoneStart);
+                }
+            }
+        }
+    });
+}
+
 /// Controles de emergência do set: Blackout (B), Pânico (P), Travar (T) e Safe Mode.
 fn live_controls(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.horizontal(|ui| {
@@ -241,6 +321,20 @@ pub enum Action {
     Blackout,
     Panic,
     Hold,
+    CamAdd(String, pulso_core::director::Role),
+    CamRemove(usize),
+    CamRole(usize, pulso_core::director::Role),
+    CamCut(usize),
+    PhoneStart,
+}
+
+/// Uma câmera do set, para o painel.
+pub struct CamRow {
+    pub label: String,
+    pub role: pulso_core::director::Role,
+    pub alive: bool,
+    pub phone: bool,
+    pub on_air: bool,
 }
 
 pub struct UiCtx<'a> {
@@ -279,6 +373,11 @@ pub struct UiCtx<'a> {
     /// Blackout pedido e HOLD (travado).
     pub blackout: bool,
     pub hold: bool,
+    pub cams: Vec<CamRow>,
+    pub phone_url: Option<String>,
+    pub qr: Option<egui::TextureId>,
+    /// Momento da música para a direção (Groove, Build-up…).
+    pub moment: &'static str,
 }
 
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
@@ -499,6 +598,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.add_space(4.0);
     rec_section(ui, u);
     live_controls(ui, u);
+    cams_section(ui, u);
 
     // ---------- tema ----------
     section(ui, "Tema", true, |ui| {

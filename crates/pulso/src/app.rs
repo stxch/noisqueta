@@ -240,6 +240,17 @@ pub struct App {
     drop_at: Option<Instant>,
     cam_cut_at: Option<Instant>,
     cam_index: u32,
+    /// Câmeras do set (webcams e celulares) e a direção automática.
+    rig: pulso_cam::Rig,
+    director: pulso_core::director::Director,
+    /// Batidas contadas (para a direção) e desde o último drop.
+    beat_n: u64,
+    beats_since_drop: u32,
+    /// Quadro da câmera precisa subir mesmo sem mudar (corte novo).
+    cam_force: bool,
+    drop_now: bool,
+    qr: Option<egui::TextureHandle>,
+    cams_started: bool,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -338,6 +349,14 @@ impl App {
             drop_at: None,
             cam_cut_at: None,
             cam_index: 0,
+            rig: pulso_cam::Rig::default(),
+            director: Default::default(),
+            beat_n: 0,
+            beats_since_drop: 1000,
+            cam_force: true,
+            drop_now: false,
+            qr: None,
+            cams_started: false,
         }
     }
 
@@ -619,7 +638,7 @@ impl App {
                 }
                 self.rec_started_ui = true;
                 // PiP: se a webcam não está na lista de mídias, abre uma só para a gravação
-                if self.p.rec.pip && !self.media.has_cam() {
+                if self.p.rec.pip && !self.media.has_cam() && self.rig.cams.is_empty() {
                     let cam = self.p.camera.clone().or_else(|| pulso_media::ffmpeg::list_cameras().into_iter().next());
                     if let Some(cam) = cam {
                         match pulso_media::ffmpeg::Stream::open(pulso_media::ffmpeg::Input::Camera(&cam), 640, 360, 30.0) {
@@ -677,6 +696,55 @@ impl App {
         });
     }
 
+    /// Uma batida para a direção de câmeras (`b`: contagem do Link ou dos kicks).
+    fn cam_beat(&mut self, b: u64) {
+        self.beat_n = b;
+        self.beats_since_drop = self.beats_since_drop.saturating_add(1);
+        if !self.p.cams.auto || self.rig.cams.len() < 2 {
+            return;
+        }
+        let info = self.rig.info();
+        if let Some(n) = self.director.on_beat(&info, self.sig.tension, self.beats_since_drop, b, self.hold) {
+            self.cam_cut(n);
+        }
+    }
+
+    /// Reabre as webcams guardadas e o servidor do celular (uma vez, na abertura).
+    fn start_cams(&mut self) {
+        self.cams_started = true;
+        for (name, role) in self.p.cams.webcams.clone() {
+            if let Err(e) = self.rig.add_webcam(&name, role) {
+                log::warn!("webcam {name}: {e:#}");
+            }
+        }
+        if self.p.cams.phone {
+            self.phone_start();
+        }
+    }
+
+    fn phone_start(&mut self) {
+        if self.rig.phones.is_some() {
+            return;
+        }
+        let dir = pulso_core::Params::config_path().parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        match pulso_cam::PhoneServer::start(&dir, self.rec_folder()) {
+            Ok(s) => {
+                self.flash_msg(format!("Câmera do celular: abra {} no celular (mesmo Wi-Fi) e aceite o aviso de segurança.", s.url));
+                self.rig.phones = Some(s);
+                self.p.cams.phone = true;
+                self.dirty = true;
+            }
+            Err(e) => self.flash_msg(format!("Não consegui ligar a câmera do celular: {e:#}")),
+        }
+    }
+
+    fn cam_cut(&mut self, n: usize) {
+        self.director.set(n);
+        self.cam_index = n as u32;
+        self.cam_cut_at = Some(Instant::now());
+        self.cam_force = true;
+    }
+
     fn set_blackout(&mut self, on: bool) {
         self.blackout_on = on;
         self.flash_msg(if on { "Blackout: tela escurecendo (B volta)." } else { "Blackout desligado." });
@@ -718,6 +786,7 @@ impl App {
             self.sig.beat = 1.0;
             log::info!("drop detectado ({})", self.sig.drops);
             self.drop_at = Some(Instant::now());
+            self.drop_now = true;
             if d.theme_on_drop && !self.xf.active && !self.hold {
                 let next = next_theme(self.p.theme_id(), 1);
                 let saved = std::mem::replace(&mut self.p.tr_mode, "0".into()); // queima de flash
@@ -930,6 +999,40 @@ impl App {
             Action::Blackout => self.set_blackout(!self.blackout_on),
             Action::Panic => self.panic(),
             Action::Hold => self.set_hold(!self.hold),
+            Action::CamAdd(name, role) => match self.rig.add_webcam(&name, role) {
+                Ok(()) => {
+                    if !self.p.cams.webcams.iter().any(|(n, _)| *n == name) {
+                        self.p.cams.webcams.push((name, role));
+                    }
+                    self.cam_force = true;
+                    self.dirty = true;
+                }
+                Err(e) => self.flash_msg(format!("Não consegui abrir a câmera: {e:#}")),
+            },
+            Action::CamRemove(i) => {
+                if let Some(c) = self.rig.cams.get(i) {
+                    let key = c.key.clone();
+                    self.p.cams.webcams.retain(|(n, _)| *n != key);
+                }
+                self.rig.remove(i);
+                self.director.set(0);
+                self.cam_force = true;
+                self.dirty = true;
+            }
+            Action::CamRole(i, role) => {
+                if let Some(c) = self.rig.cams.get_mut(i) {
+                    c.role = role;
+                    let key = c.key.clone();
+                    for w in &mut self.p.cams.webcams {
+                        if w.0 == key {
+                            w.1 = role;
+                        }
+                    }
+                    self.dirty = true;
+                }
+            }
+            Action::CamCut(i) => self.cam_cut(i),
+            Action::PhoneStart => self.phone_start(),
             Action::MidiRescan => self.midi.scan(true),
             Action::MidiExport => self.export_flx(),
             Action::MidiImport => self.import_flx_dialog(),
@@ -987,12 +1090,21 @@ impl App {
             KeyCode::KeyB => self.set_blackout(!self.blackout_on),
             KeyCode::KeyP => self.panic(),
             KeyCode::KeyT => self.set_hold(!self.hold),
+            KeyCode::KeyC => {
+                let info = self.rig.info();
+                if let Some(n) = self.director.manual_next(&info) {
+                    self.cam_cut(n);
+                }
+            }
             _ => {}
         }
     }
 
     fn frame(&mut self) {
         self.last_frame = Instant::now();
+        if !self.cams_started {
+            self.start_cams();
+        }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.05);
         self.last = now;
@@ -1056,6 +1168,7 @@ impl App {
             match self.last_link_beat {
                 Some(last) if bi > last && bi - last <= 8 => {
                     for b in last + 1..=bi {
+                        self.cam_beat(b as u64);
                         self.tr.on_link_beat(&mut self.p, self.sig.bpm, self.xf.active, b, self.link.quantum as i64);
                         // com Link a troca de mídia também cai nos múltiplos da grade
                         if self.p.auto > 0 && b.rem_euclid(self.p.auto as i64) == 0 && self.media.items.len() > 1 {
@@ -1069,6 +1182,7 @@ impl App {
         } else {
             self.last_link_beat = None;
             for _ in 0..beats {
+                self.cam_beat(self.beat_n + 1);
                 self.tr.on_beat(&mut self.p, self.sig.bpm, self.xf.active);
                 self.media.on_beat(self.p.auto);
             }
@@ -1095,16 +1209,34 @@ impl App {
         // mídia: GIF/vídeo andam no ritmo do grave (playbackRate do web)
         let rate = if self.p.speed { (0.75 + self.sig.bass * 1.1 + self.sig.beat * 0.6).min(2.5) } else { 1.0 };
         let t_media = Instant::now();
+        if self.drop_now {
+            self.drop_now = false;
+            self.beats_since_drop = 0;
+            if self.p.cams.auto {
+                let info = self.rig.info();
+                if let Some(n) = self.director.on_drop(&info, self.beat_n, self.hold) {
+                    self.cam_cut(n);
+                }
+            }
+        }
+        self.rig.poll();
+        let cam_mode = self.rig.cams.iter().any(|c| c.alive());
         if let Some(g) = self.gpu.as_mut() {
             let empty = self.media.cur.is_none();
-            if let Some(f) = self.media.tick(dt, rate) {
+            if cam_mode {
+                let i = self.director.cur.min(self.rig.cams.len().saturating_sub(1));
+                if let Some((w, h, px)) = self.rig.take_frame(i, self.cam_force) {
+                    g.renderer.set_media_rgba(w, h, px);
+                    self.cam_force = false;
+                }
+            } else if let Some(f) = self.media.tick(dt, rate) {
                 g.renderer.set_media_rgba(f.w, f.h, f.rgba);
             } else if empty && g.renderer.has_media() {
                 g.renderer.clear_media();
             }
         }
         self.prof[0] += t_media.elapsed().as_secs_f32() * 1000.0;
-        let mirror = self.media.current_is_cam() && self.p.mirror;
+        let mirror = !cam_mode && self.media.current_is_cam() && self.p.mirror;
 
         let theme = self.p.theme_id();
         let tp = &self.p.cur; // sem clone: ThemeParams tem Strings e alocaria por quadro
@@ -1185,8 +1317,15 @@ impl App {
         };
         // picture-in-picture da webcam, só na gravação
         if self.rec.is_some() && self.p.rec.pip {
+            // com várias câmeras: a controladora (ou outra que não está no ar)
+            let cur = self.director.cur;
+            let second = (0..self.rig.cams.len())
+                .filter(|&i| i != cur && self.rig.cams[i].alive())
+                .max_by_key(|&i| (self.rig.cams[i].role == pulso_core::director::Role::Ddj) as u8);
             if let Some(g) = self.gpu.as_mut() {
-                if let Some(f) = self.media.cam_frame() {
+                if let Some((w, h, px)) = second.and_then(|i| self.rig.frame(i)) {
+                    g.renderer.rec_set_pip(w, h, px);
+                } else if let Some(f) = self.media.cam_frame() {
                     g.renderer.rec_set_pip(f.w, f.h, f.rgba);
                 } else if let Some(s) = self.pip_stream.as_mut() {
                     if s.latest() {
@@ -1335,6 +1474,14 @@ impl App {
             partials: self.partials.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect(),
             folder: rec_folder,
         };
+        if self.qr.is_none() {
+            if let Some(url) = self.rig.phones.as_ref().map(|s| s.url.clone()) {
+                if let Some((w, h, px)) = pulso_cam::qr_rgba(&url, 4) {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                    self.qr = Some(g.egui_ctx.load_texture("qr-celular", img, egui::TextureOptions::NEAREST));
+                }
+            }
+        }
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
         let mut u = UiCtx {
             p: &mut self.p,
@@ -1371,6 +1518,21 @@ impl App {
             changed: false,
             blackout: self.blackout_on,
             hold: self.hold,
+            cams: self
+                .rig
+                .cams
+                .iter()
+                .enumerate()
+                .map(|(i, c)| ui::CamRow { label: c.label.clone(), role: c.role, alive: c.alive(), phone: c.is_phone, on_air: i == self.director.cur })
+                .collect(),
+            phone_url: self.rig.phones.as_ref().map(|s| s.url.clone()),
+            qr: self.qr.as_ref().map(|t| t.id()),
+            moment: match self.director.moment {
+                pulso_core::director::Moment::Groove => "groove",
+                pulso_core::director::Moment::BuildUp => "build-up",
+                pulso_core::director::Moment::Drop => "drop",
+                pulso_core::director::Moment::Breakdown => "breakdown",
+            },
         };
         let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
         let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);
