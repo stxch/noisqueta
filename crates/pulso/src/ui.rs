@@ -763,6 +763,7 @@ pub enum Action {
     SetExport,
     SetAnalyze,
     OverlayPick,
+    PhraseSync,
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),
@@ -1276,6 +1277,12 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
 
     // ---------- transições ----------
     section(ui, "Transições", true, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("PHRASE SYNC").on_hover_text("Aperte no tempo 1 da frase (ou tecla F): a troca automática passa a cair nas viradas de frase da música.").clicked() {
+                u.actions.push(Action::PhraseSync);
+            }
+            ui.label(RichText::new("tecla F · a troca automática não repete os últimos temas").small().color(DIM));
+        });
         let mode_txt = match u.p.tr_mode.parse::<usize>() {
             Ok(i) if i < TRN.len() => TRN[i].0.to_string(),
             _ => "Automática (combina com os temas)".to_string(),

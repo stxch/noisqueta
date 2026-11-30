@@ -83,6 +83,13 @@ pub struct Transitions {
     pub beats: f32,
     /// Temas permitidos na troca automática (bloco do set); vazio = todos.
     pub pool: Vec<ThemeId>,
+    /// Phrase Sync: batida do Link que o DJ marcou como começo de frase.
+    pub phrase_offset: i64,
+    /// Última batida do Link vista (para o Phrase Sync).
+    pub last_link_beat: Option<i64>,
+    /// Temas recentes (anti-repetição na troca automática).
+    pub recent: Vec<ThemeId>,
+    last_mode: Option<u8>,
     rng: u64,
 }
 
@@ -98,6 +105,10 @@ impl Default for Transitions {
             pending: None,
             since_theme: 0,
             pool: Vec::new(),
+            phrase_offset: 0,
+            last_link_beat: None,
+            recent: Vec::new(),
+            last_mode: None,
             start_beat: None,
             beats: 2.0,
             rng: 0x2545F4914F6CDD1D,
@@ -119,7 +130,11 @@ impl Transitions {
             return m.min(TRN.len() as u8 - 1);
         }
         let l = pairs(a, b);
+        // anti-repetição: não repete a mesma transição duas vezes seguidas
+        let opts: Vec<u8> = l.iter().copied().filter(|m| Some(*m) != self.last_mode).collect();
+        let l = if opts.is_empty() { l.to_vec() } else { opts };
         let i = ((self.rand() * l.len() as f32) as usize).min(l.len() - 1);
+        self.last_mode = Some(l[i]);
         l[i]
     }
 
@@ -164,10 +179,11 @@ impl Transitions {
                 self.start_at_beat(p, k, bpm, beat as f64);
             }
         }
+        self.last_link_beat = Some(beat);
         self.since_theme += 1;
-        if p.tr_auto > 0 && beat.rem_euclid(p.tr_auto as i64) == 0 && !self.active && !xf_active && self.pending.is_none() {
+        if p.tr_auto > 0 && (beat - self.phrase_offset).rem_euclid(p.tr_auto as i64) == 0 && !self.active && !xf_active && self.pending.is_none() {
             self.since_theme = 0;
-            let next = next_in(&self.pool, p.theme_id());
+            let next = self.pick_auto(p.theme_id());
             self.start_at_beat(p, next, bpm, beat as f64);
         }
     }
@@ -206,9 +222,38 @@ impl Transitions {
         self.since_theme += 1;
         if p.tr_auto > 0 && self.since_theme >= p.tr_auto && !self.active && !xf_active {
             self.since_theme = 0;
-            let next = next_in(&self.pool, p.theme_id());
+            let next = self.pick_auto(p.theme_id());
             self.start(p, next, false, bpm);
         }
+    }
+
+    /// Phrase Sync: o DJ aperta no tempo 1 da frase; a contagem da troca
+    /// automática recomeça daqui (com Link, a grade passa a contar desta batida).
+    pub fn phrase_sync(&mut self) {
+        self.since_theme = 0;
+        if let Some(b) = self.last_link_beat {
+            self.phrase_offset = b;
+        }
+    }
+
+    /// Tema da troca automática: sorteado no bloco (ou em todos), sem o atual
+    /// nem os dois últimos que passaram.
+    pub fn pick_auto(&mut self, cur: ThemeId) -> ThemeId {
+        let all: Vec<ThemeId> = if self.pool.is_empty() { ORDER.to_vec() } else { self.pool.clone() };
+        let mut opts: Vec<ThemeId> = all.iter().copied().filter(|t| *t != cur && !self.recent.contains(t)).collect();
+        if opts.is_empty() {
+            opts = all.iter().copied().filter(|t| *t != cur).collect();
+        }
+        if opts.is_empty() {
+            return cur;
+        }
+        let i = ((self.rand() * opts.len() as f32) as usize).min(opts.len() - 1);
+        self.recent.push(cur);
+        let keep = (all.len().saturating_sub(2)).min(2);
+        while self.recent.len() > keep {
+            self.recent.remove(0);
+        }
+        opts[i]
     }
 
     /// Avança no tempo real (não no tempo dos visuais), como no web.
@@ -243,6 +288,28 @@ impl Transitions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn troca_automatica_nao_repete() {
+        let mut t = Transitions::default();
+        let mut cur = ThemeId::Xerox;
+        let mut hist = vec![cur];
+        for _ in 0..60 {
+            cur = t.pick_auto(cur);
+            hist.push(cur);
+        }
+        for w in hist.windows(3) {
+            assert!(w[0] != w[1] && w[0] != w[2] && w[1] != w[2], "{w:?}");
+        }
+        let mut m = Transitions::default();
+        let p = Params::default();
+        let mut last = 255;
+        for _ in 0..30 {
+            let k = m.pick_mode(&p, ThemeId::Xerox, ThemeId::Psy);
+            assert_ne!(k, last);
+            last = k;
+        }
+    }
 
     #[test]
     fn transicao_completa_em_batidas() {
@@ -323,7 +390,8 @@ mod tests {
                 assert_eq!(p.theme_id(), ThemeId::Xerox, "batida {b}");
             }
         }
-        assert_eq!(p.theme_id(), ThemeId::Simas, "trocou na batida 32, não antes nem duas vezes");
+        assert_ne!(p.theme_id(), ThemeId::Xerox, "trocou na batida 32");
+        assert_eq!(tr.recent.len(), 1, "uma troca só");
     }
 
     #[test]
@@ -337,7 +405,7 @@ mod tests {
         }
         assert_eq!(p.theme_id(), ThemeId::Xerox);
         tr.on_beat(&mut p, 128.0, false);
-        assert_eq!(p.theme_id(), ThemeId::Simas);
+        assert_ne!(p.theme_id(), ThemeId::Xerox);
         assert_eq!(tr.mode, 6);
     }
 }

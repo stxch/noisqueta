@@ -1440,6 +1440,7 @@ impl App {
                 self.dirty = true;
             }
             Action::SetAnalyze => self.analysis_start(),
+            Action::PhraseSync => self.tr.phrase_sync(),
             Action::OverlayPick => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Imagem com transparência", &["png", "webp"]).pick_file() {
                     self.p.overlay.png = p.display().to_string();
@@ -1530,6 +1531,7 @@ impl App {
             KeyCode::KeyB => self.set_blackout(!self.blackout_on),
             KeyCode::KeyP => self.panic(),
             KeyCode::KeyT => self.set_hold(!self.hold),
+            KeyCode::KeyF => self.tr.phrase_sync(),
             KeyCode::KeyN if self.p.blocks.enabled => {
                 let n = self.p.blocks.cur + 1;
                 self.block_enter(n);
