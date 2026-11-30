@@ -106,6 +106,9 @@ struct AutoCtl {
     /// Muda a cada entrada no modo automático: o detector recomeça do zero.
     generation: AtomicU32,
     quit: std::sync::atomic::AtomicBool,
+    /// Saídas que não abriram (modo exclusivo de outro app): o automático pula
+    /// por um tempo e tenta a próxima.
+    bad: Mutex<std::collections::HashMap<String, Instant>>,
 }
 
 pub struct AudioEngine {
@@ -130,9 +133,10 @@ impl AudioEngine {
         let tap2 = tap.clone();
         let auto = Arc::new(AutoCtl::default());
         auto.on.store(source == Source::Auto, Ordering::Relaxed);
+        let a0 = auto.clone();
         let thread = std::thread::Builder::new()
             .name("pulso-audio".into())
-            .spawn(move || worker(rx, input, s2, st2, source, tap2))
+            .spawn(move || worker(rx, input, s2, st2, source, tap2, a0))
             .expect("thread de áudio");
         let (a2, tx2, st3) = (auto.clone(), tx.clone(), status.clone());
         let detector = std::thread::Builder::new()
@@ -207,7 +211,11 @@ fn detector(ctl: Arc<AutoCtl>, tx: mpsc::Sender<Cmd>, status: Arc<Mutex<AudioSta
             continue;
         }
         next = Instant::now() + Duration::from_secs(1);
-        let scan = detect::scan();
+        let mut scan = detect::scan();
+        if let Ok(mut bad) = ctl.bad.lock() {
+            bad.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+            scan.endpoints.retain(|e| !bad.contains_key(&e.name));
+        }
         if let Some(name) = picker.update(&scan) {
             log::info!("áudio automático: {name} ({:?})", picker.reason);
             let _ = tx.send(Cmd::AutoPick(name));
@@ -355,6 +363,7 @@ fn worker(
     status: Arc<Mutex<AudioStatus>>,
     first: Source,
     tap: TapShared,
+    auto_ctl: Arc<AutoCtl>,
 ) {
     let mut source = first;
     let mut live: Option<Live> = None;
@@ -442,10 +451,21 @@ fn worker(
                         live = Some(l);
                     }
                     Err(e) => {
-                        let msg = format!("{e:#}");
+                        let mut msg = format!("{e:#}");
+                        // AUDCLNT_E_DEVICE_IN_USE: outro app (Rekordbox) abriu a saída em modo exclusivo
+                        if msg.contains("8889000A") || msg.to_ascii_lowercase().contains("8889000a") {
+                            msg = format!("{name}: outro programa está usando esta saída em modo exclusivo (provável Rekordbox). No Rekordbox, deixe o PC MASTER OUT em modo compartilhado, ou escolha outra saída para ele.");
+                        }
                         log::warn!("áudio: {msg}");
                         set_status(&status, |s| s.error = Some(msg));
                         retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        if is_auto {
+                            // o automático pula esta saída e procura outra
+                            if let Ok(mut bad) = auto_ctl.bad.lock() {
+                                bad.insert(name.clone(), Instant::now());
+                            }
+                            auto_dev = None;
+                        }
                     }
                 },
             }

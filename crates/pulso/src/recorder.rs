@@ -124,11 +124,13 @@ enum Enc {
     Nvenc,
     Qsv,
     Amf,
+    /// Codificador do próprio Windows (Media Foundation; existe no ffmpeg LGPL).
+    Mf,
     Cpu,
 }
 
 impl Enc {
-    const ORDER: [Enc; 4] = [Enc::Nvenc, Enc::Qsv, Enc::Amf, Enc::Cpu];
+    const ORDER: [Enc; 5] = [Enc::Nvenc, Enc::Qsv, Enc::Amf, Enc::Mf, Enc::Cpu];
 
     fn label(self, codec: Codec) -> &'static str {
         let h = codec == Codec::Hevc;
@@ -136,6 +138,7 @@ impl Enc {
             Enc::Nvenc => if h { "HEVC (NVENC)" } else { "H.264 (NVENC)" },
             Enc::Qsv => if h { "HEVC (Intel QuickSync)" } else { "H.264 (Intel QuickSync)" },
             Enc::Amf => if h { "HEVC (AMD AMF)" } else { "H.264 (AMD AMF)" },
+            Enc::Mf => if h { "HEVC (Windows)" } else { "H.264 (Windows)" },
             Enc::Cpu => if h { "HEVC (x265, processador)" } else { "H.264 (x264, processador)" },
         }
     }
@@ -164,6 +167,11 @@ fn encoder_args(o: &RecOptions, enc: Enc) -> Vec<String> {
             a.extend([s("-c:v"), s(if h { "hevc_amf" } else { "h264_amf" })]);
             a.extend(["-quality", "balanced", "-rc", "vbr_peak"].map(s));
             rate(&mut a);
+            a.extend([s("-g"), (o.fps * 2).to_string()]);
+        }
+        Enc::Mf => {
+            a.extend([s("-c:v"), s(if h { "hevc_mf" } else { "h264_mf" })]);
+            a.extend([s("-rate_control"), s("cbr"), s("-b:v"), format!("{br:.0}M")]);
             a.extend([s("-g"), (o.fps * 2).to_string()]);
         }
         Enc::Cpu => {
@@ -224,7 +232,7 @@ impl Recorder {
                 continue;
             }
             let mut child = spawn_ffmpeg(&opts, enc, &mkv, &log)?;
-            if enc != Enc::Cpu {
+            if enc != Enc::Cpu || force.is_none() {
                 std::thread::sleep(Duration::from_millis(300));
                 if let Ok(Some(_)) = child.try_wait() {
                     log::warn!("{} indisponível; tentando o próximo", enc.label(opts.codec));

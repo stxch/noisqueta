@@ -13,7 +13,8 @@ PRECISA
   deixe-os ao lado do NOISQUETA.exe.)
 
 PRIMEIRA VEZ
-1. Extraia o zip numa pasta qualquer (não rode de dentro do zip).
+1. Rode o NOISQUETA-Setup (instala só para você, sem pedir administrador) ou
+   extraia o zip numa pasta qualquer (não rode de dentro do zip).
 2. Abra o NOISQUETA.exe. O Windows pode mostrar "O Windows protegeu o computador",
    porque o programa não é assinado: clique em "Mais informações" e
    "Executar assim mesmo".
@@ -52,5 +53,7 @@ DEU PROBLEMA?
   apagar ele volta tudo ao padrão.
 
 LICENÇAS
-- A NOISQUETA usa o Ableton Link (GPL-2.0) e vem com o ffmpeg (GPL; licença em
-  ffmpeg-LICENSE.txt).
+- O NOISQUETA é software livre sob a GPL-3.0 ou posterior (LICENSE.md): você
+  pode usar, estudar e repassar; o código-fonte acompanha quem pedir.
+- Usa o Ableton Link (GPL-2.0 ou posterior) e vem com o ffmpeg LGPL (licença em
+  ffmpeg-LICENSE.txt). Demais componentes: AVISOS-DE-TERCEIROS.md.

@@ -88,18 +88,39 @@ pub fn make(mp4: &Path, events: &[Event], total: f32, o: &ClipOpts) -> Result<Ve
     let stem = mp4.with_extension("");
     let starts = pick_starts(events, total, o.secs, 3);
     let mut out = Vec::new();
+    // o ffmpeg do pacote é LGPL (sem x264): tenta os codificadores em ordem
+    let encoders: [&[&str]; 5] = [
+        &["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"],
+        &["-c:v", "h264_nvenc", "-preset", "p5", "-b:v", "14M"],
+        &["-c:v", "h264_qsv", "-b:v", "14M"],
+        &["-c:v", "h264_amf", "-b:v", "14M"],
+        &["-c:v", "h264_mf", "-rate_control", "cbr", "-b:v", "14M"],
+    ];
+    let mut enc_ok: Option<usize> = None;
     for (i, s) in starts.iter().enumerate() {
         let dst = PathBuf::from(format!("{} - corte {} (9x16).mp4", stem.display(), i + 1));
-        let mut c = Command::new(&ff);
-        crate::recorder::no_window(&mut c);
-        c.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{s:.2}"), "-t", &format!("{:.2}", o.secs), "-i"]).arg(mp4);
-        // centro do quadro em pé, 1080×1920; leve nitidez para o feed
-        c.args(["-vf", "crop=ih*9/16:ih,scale=1080:1920:flags=lanczos,unsharp=3:3:0.4"]);
-        c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
-        c.arg(&dst);
-        let r = c.stdin(Stdio::null()).output().context("rodar ffmpeg")?;
-        if !r.status.success() {
-            return Err(anyhow!("corte {}: {}", i + 1, String::from_utf8_lossy(&r.stderr).trim()));
+        let mut last_err = String::new();
+        let tries: Vec<usize> = match enc_ok { Some(k) => vec![k], None => (0..encoders.len()).collect() };
+        let mut done = false;
+        for k in tries {
+            let mut c = Command::new(&ff);
+            crate::recorder::no_window(&mut c);
+            c.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{s:.2}"), "-t", &format!("{:.2}", o.secs), "-i"]).arg(mp4);
+            // centro do quadro em pé, 1080×1920; leve nitidez para o feed
+            c.args(["-vf", "crop=ih*9/16:ih,scale=1080:1920:flags=lanczos,unsharp=3:3:0.4"]);
+            c.args(encoders[k]);
+            c.args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
+            c.arg(&dst);
+            let r = c.stdin(Stdio::null()).output().context("rodar ffmpeg")?;
+            if r.status.success() {
+                enc_ok = Some(k);
+                done = true;
+                break;
+            }
+            last_err = String::from_utf8_lossy(&r.stderr).trim().to_string();
+        }
+        if !done {
+            return Err(anyhow!("corte {}: {last_err}", i + 1));
         }
         out.push(dst);
     }

@@ -5,7 +5,7 @@ members = ["crates/pulso-core", "crates/pulso-audio", "crates/pulso-render", "cr
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 pulso-core = { path = "crates/pulso-core" }

@@ -6,5 +6,13 @@ fn main() {
     {
         println!("cargo:rustc-link-arg-bins=/EXPORT:NvOptimusEnablement");
         println!("cargo:rustc-link-arg-bins=/EXPORT:AmdPowerXpressRequestHighPerformance");
+        // ícone do .exe (escudo NQT invertido) e nome no Explorer
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/noisqueta.ico");
+        res.set("ProductName", "NOISQUETA");
+        res.set("FileDescription", "NOISQUETA - VJ automático para DJs");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=ícone do exe: {e}");
+        }
     }
 }

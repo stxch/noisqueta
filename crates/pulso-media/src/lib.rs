@@ -277,6 +277,11 @@ impl MediaList {
         (s.frames > 0).then_some(FrameRef { w: s.w, h: s.h, rgba: &s.cur })
     }
 
+    /// Faz a mídia atual subir de novo para a GPU (renderizador recriado).
+    pub fn reload(&mut self) {
+        self.loaded = None;
+    }
+
     pub fn has_cam(&self) -> bool {
         self.items.iter().any(|x| x.kind == Kind::Cam)
     }

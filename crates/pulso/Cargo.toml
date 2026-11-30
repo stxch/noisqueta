@@ -29,3 +29,7 @@ rfd.workspace = true
 default = ["link"]
 # Ableton Link (precisa de CMake e LLVM/libclang para compilar)
 link = ["pulso-link/link"]
+
+[build-dependencies]
+winresource = "0.1"
+

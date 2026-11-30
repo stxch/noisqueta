@@ -268,6 +268,8 @@ pub struct App {
     analysis_prog: (usize, usize),
     /// Perfil de gênero vindo da faixa/playlist do set (chave).
     auto_genre: &'static str,
+    /// A GPU caiu (callback do wgpu); recriar no próximo ciclo.
+    gpu_lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -384,6 +386,7 @@ impl App {
             analysis_rx: None,
             analysis_prog: (0, 0),
             auto_genre: "",
+            gpu_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -397,12 +400,13 @@ impl App {
             el.create_window(
                 Window::default_attributes()
                     .with_title("NOISQUETA · controle")
+                    .with_window_icon(app_icon())
                     .with_inner_size(winit::dpi::LogicalSize::new(1180.0, 760.0)),
             )?,
         );
         let out_w = Arc::new(
             el.create_window(
-                Window::default_attributes().with_title("NOISQUETA · saída").with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0)),
+                Window::default_attributes().with_title("NOISQUETA · saída").with_window_icon(app_icon()).with_inner_size(winit::dpi::LogicalSize::new(960.0, 540.0)),
             )?,
         );
         let mut instance = pulso_render::instance();
@@ -421,6 +425,14 @@ impl App {
         let gpu_name = format!("{} ({:?})", info.name, info.backend);
         log::info!("GPU: {gpu_name}");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), ..Default::default() }))?;
+        // erro da GPU vira log (não derruba o set); perda do dispositivo (driver
+        // travou, placa trocou) pede para recriar tudo no próximo ciclo
+        device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("erro da GPU: {e}")));
+        let lost = self.gpu_lost.clone();
+        device.set_device_lost_callback(move |reason, msg| {
+            log::error!("GPU perdida ({reason:?}): {msg}");
+            lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
 
         let out = Surf::new(&instance, &adapter, &device, out_w, true)?;
         let ctrl = Surf::new(&instance, &adapter, &device, ctrl_w.clone(), false)?;
@@ -457,6 +469,27 @@ impl App {
         self.apply_output();
         output::keep_awake(self.p.output.keep_awake);
         Ok(())
+    }
+
+    /// Recria janelas, renderizador e painel depois que a GPU caiu. Uma
+    /// gravação em andamento é fechada antes (o que foi gravado vira MP4).
+    fn recover_gpu(&mut self, el: &ActiveEventLoop) {
+        log::warn!("recriando a GPU");
+        if self.rec.is_some() {
+            self.rec_toggle();
+        }
+        self.gpu = None;
+        self.thumbs.clear();
+        self.qr = None;
+        self.cam_force = true;
+        self.media.reload();
+        match self.init_gpu(el) {
+            Ok(()) => self.flash_msg("A placa de vídeo reiniciou; o NOISQUETA voltou sozinho."),
+            Err(e) => {
+                log::error!("não consegui recriar a GPU: {e:#}");
+                el.exit();
+            }
+        }
     }
 
     fn render_size(&self, w: u32, h: u32) -> (u32, u32) {
@@ -2069,6 +2102,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.gpu_lost.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.recover_gpu(el);
+        }
         self.check_monitors(el);
         if let Some((secs, started)) = self.auto_rec {
             if self.gpu.is_some() {
@@ -2115,4 +2151,11 @@ impl ApplicationHandler for App {
 fn _assert_send() {
     fn is_send<T: Send>() {}
     is_send::<MediaMsg>();
+}
+
+/// Ícone das janelas: escudo NQT invertido.
+fn app_icon() -> Option<winit::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/icone-256.png")).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
