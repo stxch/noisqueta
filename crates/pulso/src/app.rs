@@ -259,6 +259,8 @@ pub struct App {
     played: Vec<String>,
     /// Faixas cujo arquivo não está no disco (calculado ao importar).
     missing: std::collections::HashSet<String>,
+    /// Quando o bloco atual começou (avanço por tempo).
+    block_at: Instant,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -370,6 +372,7 @@ impl App {
             library: None,
             played: Vec::new(),
             missing: Default::default(),
+            block_at: Instant::now(),
         }
     }
 
@@ -726,6 +729,14 @@ impl App {
     /// Uma batida para a direção de câmeras (`b`: contagem do Link ou dos kicks).
     fn cam_beat(&mut self, b: u64) {
         self.beat_n = b;
+        // blocos por tempo: avança na virada da frase (16 batidas)
+        if self.p.blocks.enabled && self.p.blocks.by_time && b % 16 == 0 {
+            let m = self.p.blocks.list.get(self.p.blocks.cur).map(|x| x.minutes).unwrap_or(0.0);
+            if m > 0.0 && self.block_at.elapsed().as_secs_f32() >= m * 60.0 && self.p.blocks.cur + 1 < self.p.blocks.list.len() {
+                let n = self.p.blocks.cur + 1;
+                self.block_enter(n);
+            }
+        }
         self.beats_since_drop = self.beats_since_drop.saturating_add(1);
         if !self.p.cams.auto || self.rig.cams.len() < 2 {
             return;
@@ -739,6 +750,10 @@ impl App {
     /// Reabre as webcams guardadas e o servidor do celular (uma vez, na abertura).
     fn start_cams(&mut self) {
         self.cams_started = true;
+        if self.p.blocks.enabled {
+            let c = self.p.blocks.cur;
+            self.block_enter(c);
+        }
         if !self.p.set.xml.is_empty() {
             let x = self.p.set.xml.clone();
             self.load_xml(&x, false);
@@ -818,6 +833,40 @@ impl App {
                 self.dirty = true;
             }
             Err(e) => self.flash_msg(format!("Não consegui ligar a câmera do celular: {e:#}")),
+        }
+    }
+
+    /// Entra no bloco `i`: aplica o estilo, limita a troca automática aos temas
+    /// do bloco e, se o tema atual não estiver entre eles, vai para o primeiro.
+    fn block_enter(&mut self, i: usize) {
+        let n = self.p.blocks.list.len();
+        if n == 0 {
+            return;
+        }
+        let i = i.min(n - 1);
+        self.p.blocks.cur = i;
+        self.block_at = Instant::now();
+        let b = self.p.blocks.list[i].clone();
+        self.p.style = b.style.clone();
+        self.tr.pool = b.themes.iter().filter_map(|k| ThemeId::from_key(k)).collect();
+        if let Some(&first) = self.tr.pool.first() {
+            if !self.tr.pool.contains(&self.p.theme_id()) {
+                self.set_theme(first, false);
+            }
+        }
+        self.rec_event(format!("bloco:{}", b.name));
+        self.flash_msg(format!("Bloco: {}", b.name));
+        self.dirty = true;
+    }
+
+    fn blocks_toggle(&mut self, on: bool) {
+        self.p.blocks.enabled = on;
+        if on {
+            let c = self.p.blocks.cur;
+            self.block_enter(c);
+        } else {
+            self.tr.pool.clear();
+            self.dirty = true;
         }
     }
 
@@ -1130,6 +1179,8 @@ impl App {
             }
             Action::CamCut(i) => self.cam_cut(i),
             Action::PhoneStart => self.phone_start(),
+            Action::BlockEnter(i) => self.block_enter(i),
+            Action::BlocksToggle(on) => self.blocks_toggle(on),
             Action::SetImport => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("XML do Rekordbox", &["xml"]).pick_file() {
                     self.load_xml(&p.display().to_string(), true);
@@ -1212,6 +1263,10 @@ impl App {
             KeyCode::KeyB => self.set_blackout(!self.blackout_on),
             KeyCode::KeyP => self.panic(),
             KeyCode::KeyT => self.set_hold(!self.hold),
+            KeyCode::KeyN if self.p.blocks.enabled => {
+                let n = self.p.blocks.cur + 1;
+                self.block_enter(n);
+            }
             KeyCode::KeyC => {
                 let info = self.rig.info();
                 if let Some(n) = self.director.manual_next(&info) {

@@ -234,6 +234,67 @@ fn energy_pick(ui: &mut egui::Ui, e: &mut u8) -> bool {
     false
 }
 
+/// Blocos do set: trechos com estilo e temas próprios, avançando na mão (N),
+/// pelo painel ou por tempo.
+fn blocks_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Blocos do set", true, |ui| {
+        let mut on = u.p.blocks.enabled;
+        if ui.checkbox(&mut on, "Usar blocos (Abertura → Construção → Pico → Encerramento)").on_hover_text("Cada bloco muda o estilo e limita a troca automática aos temas dele. N avança.").changed() {
+            u.actions.push(Action::BlocksToggle(on));
+        }
+        if !u.p.blocks.enabled {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..u.p.blocks.list.len() {
+                let cur = i == u.p.blocks.cur;
+                let b = egui::Button::new(RichText::new(u.p.blocks.list[i].name.to_uppercase()).font(bebas(18.0)).color(if cur { Color32::BLACK } else { INK })).fill(if cur { INK } else { BG2 });
+                if ui.add(b).clicked() {
+                    u.actions.push(Action::BlockEnter(i));
+                }
+            }
+        });
+        if ui.checkbox(&mut u.p.blocks.by_time, "Avançar sozinho pelo tempo (na virada da frase)").changed() {
+            u.changed = true;
+        }
+        let presets = crate::style::presets();
+        let mut ch = false;
+        for (i, b) in u.p.blocks.list.iter_mut().enumerate() {
+            egui::CollapsingHeader::new(RichText::new(format!("editar · {}", b.name)).small()).id_salt(("bloco", i)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ch |= ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(120.0)).changed();
+                    ui.label(RichText::new("min").small().color(DIM));
+                    ch |= ui.add(egui::DragValue::new(&mut b.minutes).range(0.0..=180.0).speed(0.5)).changed();
+                    egui::ComboBox::from_id_salt(("bloco-estilo", i)).selected_text("estilo…").width(110.0).show_ui(ui, |ui| {
+                        for (n, st) in &presets {
+                            if ui.selectable_label(b.style == *st, *n).clicked() {
+                                b.style = st.clone();
+                                ch = true;
+                            }
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for t in ORDER {
+                        let on = b.themes.iter().any(|k| k == t.key());
+                        if ui.selectable_label(on, RichText::new(t.def().name).small()).clicked() {
+                            if on {
+                                b.themes.retain(|k| k != t.key());
+                            } else {
+                                b.themes.push(t.key().to_string());
+                            }
+                            ch = true;
+                        }
+                    }
+                });
+            });
+        }
+        if ch {
+            u.changed = true;
+        }
+    });
+}
+
 /// Estilo do set: clima, paleta, velocidade, intensidade, densidade, flash.
 fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Estilo do set", true, |ui| {
@@ -612,6 +673,8 @@ pub enum Action {
     CamRole(usize, pulso_core::director::Role),
     CamCut(usize),
     PhoneStart,
+    BlockEnter(usize),
+    BlocksToggle(bool),
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),
@@ -917,7 +980,7 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 
 fn tab_of(title: &str) -> usize {
     match title {
-        "Tema" | "Estilo do set" | "Transições" => 0,
+        "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,
@@ -1163,6 +1226,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 
     style_section(ui, u);
+    blocks_section(ui, u);
 
     // ---------- áudio ----------
     section(ui, "Fonte de áudio", true, |ui| {

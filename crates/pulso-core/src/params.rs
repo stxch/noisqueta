@@ -209,6 +209,66 @@ pub struct Params {
     pub set: SetConfig,
     /// O que cada pad do Pad FX e cada Beat FX faz (efeito sonoro → visual).
     pub fxmap: crate::fxmap::FxMap,
+    /// Blocos do set (Abertura → Construção → Pico → Encerramento).
+    pub blocks: BlocksConfig,
+}
+
+/// Um trecho do set com estilo e temas próprios.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Block {
+    pub name: String,
+    pub style: StyleConfig,
+    /// Temas permitidos (chaves); a troca automática fica entre eles.
+    pub themes: Vec<String>,
+    /// Duração para o avanço por tempo (0 = só na mão).
+    pub minutes: f32,
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Self { name: "Bloco".into(), style: StyleConfig::default(), themes: vec![], minutes: 0.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlocksConfig {
+    pub enabled: bool,
+    pub list: Vec<Block>,
+    pub cur: usize,
+    /// Avança sozinho quando o tempo do bloco acaba (na virada da frase).
+    pub by_time: bool,
+}
+
+impl Default for BlocksConfig {
+    fn default() -> Self {
+        let s = |clima: f32, palette: &str, speed: f32, intensity: f32, density: f32, flash: f32| StyleConfig {
+            clima,
+            palette: palette.into(),
+            speed,
+            intensity,
+            density,
+            flash,
+        };
+        let b = |name: &str, style: StyleConfig, themes: &[&str], minutes: f32| Block {
+            name: name.into(),
+            style,
+            themes: themes.iter().map(|t| t.to_string()).collect(),
+            minutes,
+        };
+        Self {
+            enabled: false,
+            list: vec![
+                b("Abertura", s(-0.5, "Ultravioleta", 0.5, 0.6, 0.5, 0.2), &["noite", "fosforo", "recorte"], 20.0),
+                b("Construção", s(-0.2, "Lilás NQT", 0.85, 0.9, 0.9, 0.5), &["vhs", "reticula", "found", "xerox"], 25.0),
+                b("Pico", s(0.3, "", 1.2, 1.3, 1.2, 0.8), &["pressao", "esfera", "xerox", "cyber"], 25.0),
+                b("Encerramento", s(-0.6, "Galpão", 0.6, 0.7, 0.6, 0.3), &["analog", "noite", "recorte"], 15.0),
+            ],
+            cur: 0,
+            by_time: false,
+        }
+    }
 }
 
 /// Playlist do set: de onde veio, qual está ativa, faixa atual e o que o DJ
@@ -308,6 +368,7 @@ impl Default for Params {
             style: Default::default(),
             set: Default::default(),
             fxmap: Default::default(),
+            blocks: Default::default(),
         }
     }
 }

@@ -41,6 +41,17 @@ pub fn pairs(a: ThemeId, b: ThemeId) -> &'static [u8] {
     }
 }
 
+/// Próximo tema dentro de `pool` (vazio = todos), na ordem das teclas.
+pub fn next_in(pool: &[ThemeId], t: ThemeId) -> ThemeId {
+    if pool.is_empty() {
+        return next_theme(t, 1);
+    }
+    match pool.iter().position(|x| *x == t) {
+        Some(i) => pool[(i + 1) % pool.len()],
+        None => pool[0],
+    }
+}
+
 /// Próximo tema na ordem das teclas.
 pub fn next_theme(t: ThemeId, step: i32) -> ThemeId {
     let i = ORDER.iter().position(|x| *x == t).unwrap_or(0) as i32;
@@ -67,6 +78,8 @@ pub struct Transitions {
     pub start_beat: Option<f64>,
     /// Duração em batidas (com Link).
     pub beats: f32,
+    /// Temas permitidos na troca automática (bloco do set); vazio = todos.
+    pub pool: Vec<ThemeId>,
     rng: u64,
 }
 
@@ -81,6 +94,7 @@ impl Default for Transitions {
             mode: 0,
             pending: None,
             since_theme: 0,
+            pool: Vec::new(),
             start_beat: None,
             beats: 2.0,
             rng: 0x2545F4914F6CDD1D,
@@ -150,7 +164,7 @@ impl Transitions {
         self.since_theme += 1;
         if p.tr_auto > 0 && beat.rem_euclid(p.tr_auto as i64) == 0 && !self.active && !xf_active && self.pending.is_none() {
             self.since_theme = 0;
-            let next = next_theme(p.theme_id(), 1);
+            let next = next_in(&self.pool, p.theme_id());
             self.start_at_beat(p, next, bpm, beat as f64);
         }
     }
@@ -189,7 +203,7 @@ impl Transitions {
         self.since_theme += 1;
         if p.tr_auto > 0 && self.since_theme >= p.tr_auto && !self.active && !xf_active {
             self.since_theme = 0;
-            let next = next_theme(p.theme_id(), 1);
+            let next = next_in(&self.pool, p.theme_id());
             self.start(p, next, false, bpm);
         }
     }
