@@ -5,6 +5,7 @@ mod app;
 mod output;
 mod clips;
 mod recorder;
+mod style;
 mod snapshot;
 mod ui;
 mod vis;

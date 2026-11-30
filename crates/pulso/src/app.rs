@@ -1184,7 +1184,7 @@ impl App {
 
         self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
         self.apply_drop();
-        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale);
+        let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale * self.p.style.speed.clamp(0.25, 2.0));
         // HOLD: a troca automática fica parada (a transição pedida à mão continua)
         let (tr_auto, media_auto) = (self.p.tr_auto, self.p.auto);
         if self.hold {
@@ -1325,6 +1325,7 @@ impl App {
         ou.black = ou.black.max(self.blackout);
         let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true };
         let mut tu = self.vis.theme_uniforms(&self.sig, tp, mirror, tb);
+        crate::style::apply(&self.p.style, &mut tu, &mut ou);
         let lt = recorder::local_time();
         let since = |i: Option<Instant>| i.map(|x| x.elapsed().as_secs_f32()).unwrap_or(1.0e4);
         tu.ext = [

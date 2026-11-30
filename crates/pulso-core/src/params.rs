@@ -203,6 +203,32 @@ pub struct Params {
     pub safety: SafetyConfig,
     /// Câmeras do set e direção automática.
     pub cams: CamsConfig,
+    /// Estilo do set, por cima de qualquer tema.
+    pub style: StyleConfig,
+}
+
+/// Estilo do set (ver `style.rs` no app): vale para todos os temas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StyleConfig {
+    /// -1 dark … 0 neutro … 1 colorido.
+    pub clima: f32,
+    /// Paleta travada para todos os temas ("" = a de cada tema).
+    pub palette: String,
+    /// Velocidade do movimento (0,25 hipnótico … 2 frenético).
+    pub speed: f32,
+    /// Força das deformações e impactos (0–2).
+    pub intensity: f32,
+    /// Quantidade de grão, agudo e glitch (0–2).
+    pub density: f32,
+    /// Quanto o kick e o drop clareiam (0–1; o limitador segue valendo).
+    pub flash: f32,
+}
+
+impl Default for StyleConfig {
+    fn default() -> Self {
+        Self { clima: 0.0, palette: String::new(), speed: 1.0, intensity: 1.0, density: 1.0, flash: 1.0 }
+    }
 }
 
 /// Câmeras do set: webcams guardadas (reabertas ao iniciar), celular e direção.
@@ -263,6 +289,7 @@ impl Default for Params {
             presets: Default::default(),
             safety: Default::default(),
             cams: Default::default(),
+            style: Default::default(),
         }
     }
 }

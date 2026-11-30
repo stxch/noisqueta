@@ -41,6 +41,72 @@ pub struct RecUi {
     pub folder: String,
 }
 
+/// Estilo do set: clima, paleta, velocidade, intensidade, densidade, flash.
+fn style_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Estilo do set", true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (name, st) in crate::style::presets() {
+                let on = u.p.style == st;
+                if ui.selectable_label(on, RichText::new(name).strong()).clicked() {
+                    u.p.style = st;
+                    u.changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Paleta");
+            let cur = if u.p.style.palette.is_empty() { "a de cada tema".to_string() } else { u.p.style.palette.clone() };
+            egui::ComboBox::from_id_salt("paleta").selected_text(cur).width(170.0).show_ui(ui, |ui| {
+                if ui.selectable_label(u.p.style.palette.is_empty(), "a de cada tema").clicked() {
+                    u.p.style.palette.clear();
+                    u.changed = true;
+                }
+                for (n, cols) in crate::style::PALETTES {
+                    ui.horizontal(|ui| {
+                        for c in cols {
+                            let v = hex_rgb(c);
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                            ui.painter().rect_filled(r, 0.0, Color32::from_rgb((v[0] * 255.0) as u8, (v[1] * 255.0) as u8, (v[2] * 255.0) as u8));
+                        }
+                        if ui.selectable_label(u.p.style.palette == n, n).clicked() {
+                            u.p.style.palette = n.to_string();
+                            u.changed = true;
+                        }
+                    });
+                }
+            });
+            ui.label(RichText::new("trava a cor do set em todos os temas").small().color(DIM));
+        });
+        let slider = |ui: &mut egui::Ui, v: &mut f32, r: std::ops::RangeInclusive<f32>, a: &str, b: &str| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(a).small().color(DIM));
+                let ch = ui.add(egui::Slider::new(v, r).show_value(false)).changed();
+                ui.label(RichText::new(b).small().color(DIM));
+                ch
+            })
+            .inner
+        };
+        let mut ch = false;
+        ch |= slider(ui, &mut u.p.style.clima, -1.0..=1.0, "dark", "colorido");
+        ch |= slider(ui, &mut u.p.style.speed, 0.25..=2.0, "hipnótico", "frenético");
+        ch |= slider(ui, &mut u.p.style.intensity, 0.0..=2.0, "suave", "pesado");
+        ch |= slider(ui, &mut u.p.style.density, 0.0..=2.0, "pouco", "muito");
+        ch |= slider(ui, &mut u.p.style.flash, 0.0..=1.0, "sem flash", "flash moderado");
+        if ch {
+            u.changed = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("mudanças de tema").small().color(DIM));
+            for (v, n) in [(0u32, "nunca"), (64, "raras"), (32, "médias"), (16, "frequentes")] {
+                if ui.selectable_label(u.p.tr_auto == v, n).clicked() {
+                    u.p.tr_auto = v;
+                    u.actions.push(Action::TrAutoChanged);
+                }
+            }
+        });
+    });
+}
+
 /// Câmeras do set: webcams, celulares, papel de cada uma e a direção automática.
 fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     use pulso_core::director::Role;
@@ -624,6 +690,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     rec_section(ui, u);
     live_controls(ui, u);
     cams_section(ui, u);
+    style_section(ui, u);
 
     // ---------- tema ----------
     section(ui, "Tema", true, |ui| {
