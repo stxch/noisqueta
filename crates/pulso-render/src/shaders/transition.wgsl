@@ -1,4 +1,4 @@
-// Transições entre temas (FS_TR do index.html), 9 modos.
+// Transições entre temas (FS_TR do index.html), 12 modos.
 // uOld = tema antigo, uNew = tema novo; p é o progresso já suavizado.
 
 struct TR {
@@ -111,12 +111,39 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let b = hue(B(uv - d), -e * 0.4);
     let k = smoothstep(0.0, 1.0, p * 1.6 - 0.3 + (noise(uv * 3.0 + T * 0.2) - 0.5) * 0.8);
     col = mix(a, b, k);
-  } else {
+  } else if (tr.mode < 8.5) {
     // mosaico
     let px = max(1.0, floor(mix(1.0, 72.0, e * e) * (1.0 + bt * 0.3)));
     let cell = (floor(FC / px) + 0.5) * px / tr.res;
     if (p < 0.5) { col = A(cell); } else { col = B(cell); }
     col += (hash(floor(FC / px) + floor(T * 12.0)) - 0.5) * 0.15 * e;
+  } else if (tr.mode < 9.5) {
+    // respiração: a tela escurece e clareia no ritmo do kick, trocando no fôlego mais fundo
+    let breath = 0.5 + 0.5 * cos(p * 6.2832 * 2.0);
+    let dark = e * (0.55 + 0.45 * (1.0 - breath)) - bt * 0.25 * e;
+    let k = smoothstep(0.4, 0.6, p);
+    col = mix(A(uv), B(uv), k) * (1.0 - clamp(dark, 0.0, 0.92));
+  } else if (tr.mode < 10.5) {
+    // cortina de fumaça: fumaça sobe de baixo, cobre tudo e se dissipa no tema novo
+    let s1 = noise(vec2f(uv.x * 3.0, uv.y * 2.0 - T * 0.6));
+    let s2 = noise(vec2f(uv.x * 7.0 + 3.0, uv.y * 5.0 - T * 1.1));
+    let sm = s1 * 0.65 + s2 * 0.35;
+    let front = e * 1.6 - uv.y * 0.6 + sm * 0.5 - 0.3;
+    let dens = smoothstep(0.0, 0.5, front);
+    let off = vec2f(0.0, sm - 0.5) * 0.02 * e;
+    var base = A(uv + off);
+    if (p > 0.5) { base = B(uv + off); }
+    let fog = mix(tr.c1.rgb * 0.15, vec3f(0.75), sm) * (0.6 + bt * 0.4);
+    col = mix(base, fog, dens * 0.95);
+  } else {
+    // revelar no drop: o antigo afunda num túnel escuro e o novo estoura no fim
+    let hold = smoothstep(0.0, 0.85, p);
+    let z = 1.0 + hold * 0.35;
+    let a = A((uv - 0.5) / z + 0.5) * (1.0 - hold * 0.9) * (1.0 - smoothstep(0.15, 0.75 - hold * 0.5, r));
+    let pop = smoothstep(0.85, 0.9, p);
+    let rad = (p - 0.85) * 12.0;
+    let ring = exp(-abs(r - rad) * 18.0) * pop * (1.0 - smoothstep(0.95, 1.0, p));
+    col = mix(a, B(uv) * (1.0 + (1.0 - smoothstep(0.88, 1.0, p)) * 1.5), pop) + vec3f(ring);
   }
   return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);
 }

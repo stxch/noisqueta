@@ -184,7 +184,7 @@ pub fn run(args: &[String]) -> Result<()> {
         TrFrame {
             from,
             from_tu: vis.theme_uniforms(&s.sig, &Params::default().params_of(from), false, 0.0),
-            mode: s.mode.min(8),
+            mode: s.mode.min(11),
             p: x * x * (3.0 - 2.0 * x),
             t: s.t % 3600.0,
             beat: s.sig.beat,

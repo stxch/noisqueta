@@ -4,8 +4,8 @@
 use crate::params::{Params, ThemeParams};
 use crate::themes::{ThemeId, ORDER};
 
-/// Os 9 modos do FS_TR: nome e descrição.
-pub const TRN: [(&str, &str); 9] = [
+/// Os 12 modos do FS_TR: nome e descrição.
+pub const TRN: [(&str, &str); 12] = [
     ("Queima de flash", "Os brancos estouram até a tela ficar branca e o novo tema surge do clarão."),
     ("Dissolução em grão", "Pixel a pixel, como um xerox sendo trocado; acelera a cada kick."),
     ("Derretimento de calor", "As partes claras derretem primeiro, com borda em brasa nas cores do tema novo."),
@@ -15,6 +15,9 @@ pub const TRN: [(&str, &str); 9] = [
     ("TV desligando", "O antigo colapsa numa linha e num ponto, como TV de tubo, e o novo liga."),
     ("Derretimento líquido", "Os dois temas escorrem um dentro do outro com as cores girando."),
     ("Mosaico", "A imagem quebra em blocos cada vez maiores e remonta no tema novo."),
+    ("Respiração", "A tela escurece e clareia no ritmo, e o tema troca no fôlego mais fundo."),
+    ("Cortina de fumaça", "Fumaça sobe do chão, cobre o palco e se abre no tema novo."),
+    ("Revelar no drop", "O antigo afunda num túnel escuro e o novo estoura no fim, como um drop."),
 ];
 
 /// Pares que conversam (`PAIRS`): grão/flash ligam Xerox e Analógico,
@@ -36,8 +39,8 @@ pub fn pairs(a: ThemeId, b: ThemeId) -> &'static [u8] {
         (Psy, Analog) => &[3, 8],
         // Visão Noturna: grão, fita e TV de tubo, transições de câmera
         // família Câmera: grão, fita e TV de tubo
-        (a, b) if a.is_camera() || b.is_camera() => &[1, 3, 6],
-        _ => &[0, 1, 3, 5],
+        (a, b) if a.is_camera() || b.is_camera() => &[1, 3, 6, 10],
+        _ => &[0, 1, 3, 5, 9, 10],
     }
 }
 
@@ -113,7 +116,7 @@ impl Transitions {
     /// `pickMode`: modo fixo escolhido no painel, ou um dos pares que combinam.
     pub fn pick_mode(&mut self, p: &Params, a: ThemeId, b: ThemeId) -> u8 {
         if let Ok(m) = p.tr_mode.parse::<u8>() {
-            return m.min(8);
+            return m.min(TRN.len() as u8 - 1);
         }
         let l = pairs(a, b);
         let i = ((self.rand() * l.len() as f32) as usize).min(l.len() - 1);
