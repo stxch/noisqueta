@@ -271,6 +271,80 @@ fn energy_pick(ui: &mut egui::Ui, e: &mut u8) -> bool {
     false
 }
 
+/// Perfis: o jeito do DJ salvo com nome e como código para compartilhar.
+fn profiles_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    use pulso_core::share;
+    section(ui, "Meu perfil", true, |ui| {
+        ui.label(RichText::new("Perfil = tema e ajustes, estilo, efeitos dos pads, plano das câmeras, blocos e transições. Áudio, telas e webcams ficam de fora.").small().color(DIM));
+        let id_n = egui::Id::new("perfil-nome");
+        let id_c = egui::Id::new("perfil-codigo");
+        let mut nome: String = ui.ctx().data(|d| d.get_temp(id_n)).unwrap_or_default();
+        let mut code: String = ui.ctx().data(|d| d.get_temp(id_c)).unwrap_or_default();
+        let list = share::list_profiles();
+        if !list.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for n in &list {
+                    let r = ui.button(n).on_hover_text("Clique: carregar · botão direito: apagar");
+                    if r.clicked() {
+                        match share::load_profile(n) {
+                            Ok(p) => u.actions.push(Action::ProfileApply(Box::new(p))),
+                            Err(e) => u.actions.push(Action::Msg(format!("Não consegui abrir o perfil: {e}"))),
+                        }
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button(format!("Apagar \"{n}\"")).clicked() {
+                            share::delete_profile(n);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut nome).hint_text("nome do perfil (ex.: galpão escuro)").desired_width(200.0));
+            if ui.add_enabled(!nome.trim().is_empty(), egui::Button::new("Salvar perfil")).clicked() {
+                let pr = share::Profile::from_params(u.p, &nome);
+                u.actions.push(Action::Msg(match share::save_profile(&pr) {
+                    Ok(()) => format!("Perfil \"{}\" salvo.", pr.nome),
+                    Err(e) => format!("Não consegui salvar: {e}"),
+                }));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Copiar código do meu jeito").on_hover_text("Copia um texto NQT1:… com o perfil atual. Cole no Discord/WhatsApp para outra pessoa usar.").clicked() {
+                let n = if nome.trim().is_empty() { "perfil compartilhado" } else { nome.as_str() };
+                ui.ctx().copy_text(share::Profile::from_params(u.p, n).to_code());
+                u.actions.push(Action::Msg("Código copiado: cole onde quiser.".into()));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut code).hint_text("cole aqui um código NQT1:… ou NQT1P:…").desired_width(260.0));
+            if ui.add_enabled(!code.trim().is_empty(), egui::Button::new("Usar")).clicked() {
+                let c = code.trim();
+                if c.starts_with("NQT1P:") {
+                    match share::import_preset_code(u.p, c) {
+                        Ok((t, n)) => {
+                            u.changed = true;
+                            u.actions.push(Action::Msg(format!("Preset \"{n}\" entrou no tema {t}.")));
+                        }
+                        Err(e) => u.actions.push(Action::Msg(e)),
+                    }
+                } else {
+                    match share::Profile::from_code(c) {
+                        Ok(p) => u.actions.push(Action::ProfileApply(Box::new(p))),
+                        Err(e) => u.actions.push(Action::Msg(e)),
+                    }
+                }
+                code.clear();
+            }
+        });
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(id_n, nome);
+            d.insert_temp(id_c, code);
+        });
+    });
+}
+
 /// Logo por cima do visual: nada, escudo NQT ou o PNG do DJ.
 fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Logo na tela", true, |ui| {
@@ -469,6 +543,29 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 ui.label(RichText::new(format!("momento: {}", u.moment)).small().color(DIM));
             }
         });
+        // plano: quando cada papel entra e o ritmo dos cortes
+        egui::Grid::new("plano-cams").spacing([10.0, 2.0]).show(ui, |ui| {
+            ui.label(RichText::new("quem entra quando").small().color(DIM));
+            for m in pulso_core::director::Moment::ALL {
+                ui.label(RichText::new(m.label()).small().color(DIM));
+            }
+            ui.end_row();
+            for r in Role::ALL {
+                ui.label(r.label());
+                for m in pulso_core::director::Moment::ALL {
+                    u.changed |= ui.checkbox(&mut u.p.cams.plan[r.index()][m.index()], "").changed();
+                }
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ritmo dos cortes").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.cams.pace, 2.0..=0.5).show_value(false).text("mais cortes →")).changed();
+        });
+        u.changed |= ui
+            .checkbox(&mut u.p.cams.spin_secondary, "câmeras não principais podem girar")
+            .on_hover_text("A Principal nunca gira (rotação, caleidoscópio, Spiral): é o foco da gravação. Ligue para deixar as outras girarem.")
+            .changed();
         if u.cams.is_empty() {
             ui.label(RichText::new("Nenhuma câmera ainda. Adicione a webcam do notebook ou ligue a câmera do celular. Com câmeras, os temas 5–0 (família Câmera) usam a imagem delas.").small().color(DIM));
         }
@@ -773,6 +870,8 @@ pub enum Action {
     SetAnalyze,
     OverlayPick,
     PhraseSync,
+    ProfileApply(Box<pulso_core::share::Profile>),
+    Msg(String),
     MemorySave(bool),
     SetImport,
     SetPlaylist(String),
@@ -1089,7 +1188,8 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 
 fn tab_of(title: &str) -> usize {
     match title {
-        "Tema" | "Estilo do set" | "Transições" | "Blocos do set" | "Logo na tela" => 0,
+        "Meu perfil" | "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
+        "Logo na tela" => 4,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,
@@ -1147,6 +1247,14 @@ fn presets_ui(ui: &mut egui::Ui, u: &mut UiCtx) {
                 r.context_menu(|ui| {
                     if ui.button(format!("Apagar \"{n}\"")).clicked() {
                         u.actions.push(Action::PresetDelete(n.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Copiar código para compartilhar").clicked() {
+                        let key = u.p.theme_id().key();
+                        if let Some(np) = u.p.presets.get(key).and_then(|l| l.iter().find(|x| &x.name == n)) {
+                            ui.ctx().copy_text(pulso_core::share::preset_code(key, np));
+                            u.actions.push(Action::Msg("Código do preset copiado.".into()));
+                        }
                         ui.close();
                     }
                     if ui.button("Salvar os ajustes atuais por cima").clicked() {
@@ -1340,6 +1448,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
         ui.label(RichText::new(&u.tr_info).small().color(DIM));
     });
 
+    profiles_section(ui, u);
     style_section(ui, u);
     blocks_section(ui, u);
     overlay_section(ui, u);

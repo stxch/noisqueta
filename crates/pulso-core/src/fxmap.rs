@@ -39,10 +39,14 @@ pub enum SoundFx {
     MobiusSaw,
     MobiusTri,
     LowCutEcho,
+    /// Release FX (Pad FX do Rekordbox): só agem ao soltar o pad.
+    RelEcho,
+    RelBackspin,
+    RelVinylBrake,
 }
 
 impl SoundFx {
-    pub const ALL: [SoundFx; 28] = [
+    pub const ALL: [SoundFx; 31] = [
         SoundFx::Nenhum,
         SoundFx::Echo,
         SoundFx::Delay,
@@ -71,7 +75,15 @@ impl SoundFx {
         SoundFx::MobiusSaw,
         SoundFx::MobiusTri,
         SoundFx::LowCutEcho,
+        SoundFx::RelEcho,
+        SoundFx::RelBackspin,
+        SoundFx::RelVinylBrake,
     ];
+
+    /// Release FX: o visual dispara quando o pad é solto (como no Rekordbox).
+    pub fn is_release(self) -> bool {
+        matches!(self, SoundFx::RelEcho | SoundFx::RelBackspin | SoundFx::RelVinylBrake)
+    }
 
     /// Beat FX do Rekordbox liberados para a FLX4, na ordem do menu.
     pub const BEAT_UNLOCKED: [SoundFx; 22] = [
@@ -129,6 +141,9 @@ impl SoundFx {
             SoundFx::MobiusSaw => "Mobius Saw",
             SoundFx::MobiusTri => "Mobius Tri",
             SoundFx::LowCutEcho => "Low Cut Echo",
+            SoundFx::RelEcho => "Release Echo",
+            SoundFx::RelBackspin => "Release Backspin",
+            SoundFx::RelVinylBrake => "Release Vinyl Brake",
         }
     }
 
@@ -163,6 +178,9 @@ impl SoundFx {
             SoundFx::MobiusSaw => "cor subindo sem parar (serra)",
             SoundFx::MobiusTri => "cor que sobe e desce (triângulo)",
             SoundFx::LowCutEcho => "eco só nos contornos, sem o peso",
+            SoundFx::RelEcho => "ao soltar: a imagem congela em eco e some",
+            SoundFx::RelBackspin => "ao soltar: gira para trás e volta ao zero",
+            SoundFx::RelVinylBrake => "ao soltar: o movimento freia e apaga",
         }
     }
 
@@ -173,6 +191,9 @@ impl SoundFx {
             SoundFx::Reverb => 1.6,
             SoundFx::Spiral | SoundFx::Helix => 0.7,
             SoundFx::VinylBrake => 0.35,
+            SoundFx::RelEcho => 1.4,
+            SoundFx::RelBackspin => 0.6,
+            SoundFx::RelVinylBrake => 0.8,
             _ => 0.12,
         }
     }

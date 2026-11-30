@@ -32,6 +32,10 @@ pub enum Role {
 impl Role {
     pub const ALL: [Role; 4] = [Role::Principal, Role::Ddj, Role::Publico, Role::Secundaria];
 
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Role::Principal => "Principal",
@@ -43,8 +47,9 @@ impl Role {
 }
 
 /// Momento da música, como a direção enxerga.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Moment {
+    #[default]
     Groove,
     BuildUp,
     /// Logo depois do drop (segura o plano aberto).
@@ -67,13 +72,30 @@ pub struct Director {
     drop_hold: u32,
     seed: u64,
     pub moment: Moment,
-    /// Multiplica o intervalo entre cortes (perfil de gênero).
+    /// Multiplica o intervalo entre cortes (perfil de gênero × ritmo do DJ).
     pub pace: f32,
+    /// Plano do DJ: em que momentos cada papel pode entrar (papel × momento).
+    pub plan: [[bool; 4]; 4],
+}
+
+impl Moment {
+    pub const ALL: [Moment; 4] = [Moment::Groove, Moment::BuildUp, Moment::Drop, Moment::Breakdown];
+    pub fn index(self) -> usize {
+        self as usize
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Moment::Groove => "groove",
+            Moment::BuildUp => "build-up",
+            Moment::Drop => "drop",
+            Moment::Breakdown => "breakdown",
+        }
+    }
 }
 
 impl Default for Director {
     fn default() -> Self {
-        Self { cur: 0, beats_since_cut: 0, next_cut: 8, drop_hold: 0, seed: 0x5eed, moment: Moment::Groove, pace: 1.0 }
+        Self { cur: 0, beats_since_cut: 0, next_cut: 8, drop_hold: 0, seed: 0x5eed, moment: Moment::Groove, pace: 1.0, plan: [[true; 4]; 4] }
     }
 }
 
@@ -127,6 +149,9 @@ impl Director {
             return None;
         }
         let cands: Vec<usize> = if alive.len() > 1 { alive.iter().copied().filter(|&i| i != self.cur).collect() } else { alive.clone() };
+        // plano do DJ: papel fora deste momento não entra (se ninguém puder, vale o peso normal)
+        let allowed: Vec<usize> = cands.iter().copied().filter(|&i| self.plan[cams[i].role.index()][m.index()]).collect();
+        let cands = if allowed.is_empty() { cands } else { allowed };
         let total: f32 = cands.iter().map(|&i| Self::weight(cams[i].role, m)).sum();
         let r = (mix(self.seed ^ beat.wrapping_mul(0x9e3779b97f4a7c15)) >> 11) as f32 / (1u64 << 53) as f32 * total;
         let mut acc = 0.0;

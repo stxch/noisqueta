@@ -348,11 +348,18 @@ pub struct CamsConfig {
     pub phone: bool,
     /// Picture-in-picture da segunda câmera na gravação.
     pub pip_second: bool,
+    /// Câmeras que não são a principal podem girar (rotação, caleidoscópio, Spiral).
+    /// A principal nunca gira: é o foco da gravação.
+    pub spin_secondary: bool,
+    /// Em que momentos cada papel entra: [papel][groove, build-up, drop, breakdown].
+    pub plan: [[bool; 4]; 4],
+    /// Ritmo dos cortes: 0,5 = corta o dobro, 2 = metade.
+    pub pace: f32,
 }
 
 impl Default for CamsConfig {
     fn default() -> Self {
-        Self { auto: true, webcams: Vec::new(), phone: false, pip_second: true }
+        Self { auto: true, webcams: Vec::new(), phone: false, pip_second: true, spin_secondary: false, plan: [[true; 4]; 4], pace: 1.0 }
     }
 }
 

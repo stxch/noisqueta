@@ -1453,6 +1453,20 @@ impl App {
             }
             Action::SetAnalyze => self.analysis_start(),
             Action::PhraseSync => self.tr.phrase_sync(),
+            Action::Msg(m) => self.flash_msg(m),
+            Action::ProfileApply(pr) => {
+                let before = self.p.theme_id();
+                let to = pulso_core::themes::ThemeId::from_key(&pr.theme);
+                pr.apply(&mut self.p);
+                // o tema volta para o atual para a troca passar pela transição normal
+                if let Some(t) = to.filter(|t| *t != before) {
+                    self.p.theme = before.key().to_string();
+                    self.set_theme(t, true);
+                    self.p.cur = pr.ajustes.clone();
+                }
+                self.flash_msg(format!("Perfil \"{}\" carregado.", pr.nome));
+                self.dirty = true;
+            }
             Action::MemorySave(on) => {
                 let ids = self.set_ids();
                 if let Some(id) = ids.get(self.p.set.cur).cloned() {
@@ -1638,7 +1652,8 @@ impl App {
         self.ctl.tick(dt, self.sig.bpm, self.vis.t, &mut self.sig);
         self.apply_drop();
         let gp = self.genre();
-        self.director.pace = gp.cut_pace;
+        self.director.pace = gp.cut_pace * self.p.cams.pace.clamp(0.5, 2.0);
+        self.director.plan = self.p.cams.plan;
         let beats = self.vis.update(dt, &self.sig, &self.p.cur, self.ctl.ms.time_scale * self.p.style.speed.clamp(0.25, 2.0) * gp.speed);
         // HOLD: a troca automática fica parada (a transição pedida à mão continua)
         let (tr_auto, media_auto) = (self.p.tr_auto, self.p.auto);
@@ -1787,6 +1802,15 @@ impl App {
         let safety = SafetyFrame { t: self.t0.elapsed().as_secs_f32(), limit: if safe { 2.0 } else { 3.0 }, enabled: true, red_guard: true, overlay: self.overlay_rect() };
         let mut tu = self.vis.theme_uniforms(&vs, tp, mirror, tb);
         crate::style::apply(&self.p.style, &mut tu, &mut ou);
+        if cam_mode {
+            // câmera no ar: a principal nunca gira; as outras só se o DJ ligar
+            let role = self.rig.cams.get(self.director.cur).map(|c| c.role).unwrap_or_default();
+            if role == pulso_core::director::Role::Principal || !self.p.cams.spin_secondary {
+                tu.rot = 0.0;
+                tu.kal = 0.0;
+                ou.rot2 = 0.0;
+            }
+        }
         tu.zoom *= gp.intensity;
         tu.warp *= gp.intensity;
         tu.trail = (tu.trail + gp.trail).min(0.95);

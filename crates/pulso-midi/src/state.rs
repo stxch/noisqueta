@@ -178,6 +178,8 @@ pub struct Controller {
     pad_idx: u8,
     pad_held: bool,
     pad_env: f32,
+    /// Release FX armado (pad apertado, dispara ao soltar).
+    pad_rel: bool,
     beat_env: f32,
     /// Relógio dos LFOs dos efeitos (flanger, phaser…).
     fx_t: f32,
@@ -212,6 +214,7 @@ impl Controller {
             pad_idx: 0,
             pad_held: false,
             pad_env: 0.0,
+            pad_rel: false,
             beat_env: 0.0,
             fx_t: 0.0,
             cfx_amt: 0.0,
@@ -542,9 +545,22 @@ impl Controller {
         let k = self.fxmap.strength.clamp(0.0, 1.5);
         // pad: ataque de 30 ms; ao soltar, a cauda do efeito
         let tail = self.pad_snd.tail();
-        let target = if self.pad_held { 1.0 } else { 0.0 };
-        let tau = if self.pad_held { 0.03 } else { tail };
-        self.pad_env += (target - self.pad_env) * (1.0 - (-dt / tau).exp());
+        if self.pad_snd.is_release() {
+            // Release FX: nada enquanto segura; ao soltar, dispara inteiro e decai
+            if self.pad_held {
+                self.pad_env = 0.0;
+                self.pad_rel = true;
+            } else if self.pad_rel {
+                self.pad_rel = false;
+                self.pad_env = 1.0;
+            } else {
+                self.pad_env *= (-dt / tail).exp();
+            }
+        } else {
+            let target = if self.pad_held { 1.0 } else { 0.0 };
+            let tau = if self.pad_held { 0.03 } else { tail };
+            self.pad_env += (target - self.pad_env) * (1.0 - (-dt / tau).exp());
+        }
         let beat_fx = self.fxmap.beat.get(self.fxmap.beat_cur).copied().unwrap_or_default();
         let bt = if self.ms.fx.on { 0.35 + 0.65 * self.ms.fx.level } else { 0.0 };
         let btau = if self.ms.fx.on { 0.04 } else { beat_fx.tail() };
@@ -836,6 +852,19 @@ fn apply_fx(ms: &mut Ms, fx: pulso_core::fxmap::SoundFx, a: f32, ph: f32, t: f32
                 ms.rot -= 0.5 * a1 * dt;
             }
             vib(ms, 0.35 * a1);
+        }
+        RelEcho => {
+            trail(ms, 0.6 + 0.3 * a1);
+            vib(ms, 0.5 * a1);
+        }
+        RelBackspin => {
+            trail(ms, 0.4 * a1);
+            ms.rot -= 6.0 * a1 * dt;
+            ms.time_scale *= 1.0 - 1.6 * a1;
+        }
+        RelVinylBrake => {
+            ms.time_scale *= (1.0 - a1).max(0.0);
+            ms.int *= 1.0 - 0.6 * a1;
         }
         VinylBrake => {
             ms.time_scale *= (1.0 - 0.95 * a1).max(0.0);

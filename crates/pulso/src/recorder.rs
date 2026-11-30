@@ -216,8 +216,11 @@ fn partial(base: &Path, ext: &str) -> PathBuf {
 
 impl Recorder {
     pub fn start(opts: RecOptions, tap: TapShared) -> Result<Self> {
-        std::fs::create_dir_all(&opts.folder).with_context(|| format!("criar {}", opts.folder.display()))?;
-        let base = opts.folder.join(format!("noisqueta-{}", stamp()));
+        // cada gravação na sua pasta: vídeo, faixas separadas, cortes e legenda juntos
+        let name = format!("noisqueta-{}", stamp());
+        let dir = opts.folder.join(&name);
+        std::fs::create_dir_all(&dir).with_context(|| format!("criar {}", dir.display()))?;
+        let base = dir.join(&name);
         let mkv = partial(&base, "mkv");
         let wav = partial(&base, "wav");
         let log = partial(&base, "log");
@@ -539,16 +542,24 @@ pub fn finalize(base: &Path, sync_ms: f32, tracks: bool) -> Result<PathBuf> {
     Ok(mp4)
 }
 
-/// Gravações interrompidas (o app caiu antes de gerar o MP4).
+/// Gravações interrompidas (o app caiu antes de gerar o MP4), na pasta e nas
+/// subpastas de cada gravação.
 pub fn find_partials(folder: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(folder) else { return vec![] };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.strip_suffix(".parcial.mkv").map(|b| folder.join(b))
-        })
-        .collect();
+    let scan = |dir: &Path| -> Vec<PathBuf> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+        rd.flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.strip_suffix(".parcial.mkv").map(|b| dir.join(b))
+            })
+            .collect()
+    };
+    let mut v = scan(folder);
+    if let Ok(rd) = std::fs::read_dir(folder) {
+        for e in rd.flatten().filter(|e| e.path().is_dir()) {
+            v.extend(scan(&e.path()));
+        }
+    }
     v.sort();
     v
 }

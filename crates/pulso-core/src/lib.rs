@@ -7,6 +7,7 @@ pub mod genre;
 pub mod library;
 pub mod params;
 pub mod presets;
+pub mod share;
 pub mod signals;
 pub mod themes;
 pub mod transition;
