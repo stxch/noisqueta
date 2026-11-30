@@ -281,6 +281,8 @@ pub struct SetConfig {
     pub cur: usize,
     pub tracks: std::collections::HashMap<String, crate::library::Pref>,
     pub playlists: std::collections::HashMap<String, crate::library::Pref>,
+    /// Ordem montada no NOISQUETA por playlist (sobrepõe a do Rekordbox).
+    pub orders: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// Estilo do set (ver `style.rs` no app): vale para todos os temas.

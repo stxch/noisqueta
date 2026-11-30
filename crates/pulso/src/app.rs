@@ -786,7 +786,12 @@ impl App {
     /// Faixas da playlist ativa.
     fn set_ids(&self) -> Vec<String> {
         let Some(lib) = &self.library else { return vec![] };
-        lib.playlists.iter().find(|p| p.name == self.p.set.playlist).map(|p| p.tracks.clone()).unwrap_or_default()
+        let base = lib.playlists.iter().find(|p| p.name == self.p.set.playlist).map(|p| p.tracks.clone()).unwrap_or_default();
+        // ordem montada aqui, se ainda tiver as mesmas faixas
+        match self.p.set.orders.get(&self.p.set.playlist) {
+            Some(o) if o.len() == base.len() && o.iter().all(|x| base.contains(x)) => o.clone(),
+            _ => base,
+        }
     }
 
     /// Vai para a faixa `i` da playlist: aplica o tema e a energia que o DJ
@@ -1193,6 +1198,36 @@ impl App {
                 self.dirty = true;
             }
             Action::SetTrack(i) => self.set_track(i),
+            Action::SetOrder(curve) => {
+                let ids = self.set_ids();
+                if let Some(lib) = &self.library {
+                    let pl = self.p.set.playlists.get(&self.p.set.playlist).cloned();
+                    let o = pulso_core::library::order(lib, &ids, &self.p.set.tracks, pl.as_ref(), curve);
+                    let k = self.p.set.playlist.clone();
+                    self.p.set.orders.insert(k, o);
+                    self.p.set.cur = 0;
+                    self.dirty = true;
+                    self.flash_msg(format!("Playlist reordenada: {}.", curve.label()));
+                }
+            }
+            Action::SetOrderReset => {
+                let k = self.p.set.playlist.clone();
+                self.p.set.orders.remove(&k);
+                self.dirty = true;
+            }
+            Action::SetExport => {
+                let ids = self.set_ids();
+                if let Some(lib) = &self.library {
+                    let txt = pulso_core::library::m3u8(lib, &ids);
+                    let name = format!("{} (NOISQUETA).m3u8", self.p.set.playlist);
+                    if let Some(path) = rfd::FileDialog::new().set_file_name(&name).add_filter("Playlist M3U8", &["m3u8"]).save_file() {
+                        match std::fs::write(&path, txt) {
+                            Ok(()) => self.flash_msg(format!("Salvo: {}. No Rekordbox: Arquivo → Importar → Importar playlist.", path.display())),
+                            Err(e) => self.flash_msg(format!("Não consegui salvar: {e}")),
+                        }
+                    }
+                }
+            }
             Action::SetPref(id, pref) => {
                 if pref == pulso_core::library::Pref::default() {
                     self.p.set.tracks.remove(&id);
@@ -1611,6 +1646,7 @@ impl App {
             self.msg.clear();
         }
         let rec_folder = self.rec_folder().display().to_string();
+        let set_ids = self.set_ids();
         let Some(g) = self.gpu.as_mut() else { return };
         let device = g.renderer.device().clone();
         // preview acompanha o formato da saída
@@ -1676,11 +1712,7 @@ impl App {
         }
         let set_ui = {
             use pulso_core::library::{pref_of, suggest};
-            let ids = if self.library.is_some() {
-                self.library.as_ref().and_then(|l| l.playlists.iter().find(|p| p.name == self.p.set.playlist)).map(|p| p.tracks.clone()).unwrap_or_default()
-            } else {
-                vec![]
-            };
+            let ids = set_ids;
             let pl_pref = self.p.set.playlists.get(&self.p.set.playlist).cloned().unwrap_or_default();
             let rows: Vec<ui::SetRow> = match &self.library {
                 Some(lib) => ids

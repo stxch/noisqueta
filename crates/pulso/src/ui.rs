@@ -162,6 +162,20 @@ fn set_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             }
             ui.label(RichText::new("LOAD da FLX4 também avança").small().color(DIM));
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("ordenar por energia:").small().color(DIM));
+            for c in pulso_core::library::Curve::ALL {
+                if ui.small_button(c.label()).on_hover_text("Reordena a playlist seguindo a curva de energia, emendando BPM e tom. Defina a energia das faixas antes.").clicked() {
+                    u.actions.push(Action::SetOrder(c));
+                }
+            }
+            if ui.small_button("ordem do Rekordbox").clicked() {
+                u.actions.push(Action::SetOrderReset);
+            }
+            if ui.small_button("exportar M3U8").on_hover_text("Salva a ordem como playlist para importar no Rekordbox (cria uma playlist nova; nada muda na coleção).").clicked() {
+                u.actions.push(Action::SetExport);
+            }
+        });
         if !u.set.suggestions.is_empty() {
             ui.label(RichText::new("PRÓXIMA FAIXA").font(bebas(16.0)).color(LIL));
             for (intent, name, why, idx) in &u.set.suggestions {
@@ -675,6 +689,9 @@ pub enum Action {
     PhoneStart,
     BlockEnter(usize),
     BlocksToggle(bool),
+    SetOrder(pulso_core::library::Curve),
+    SetOrderReset,
+    SetExport,
     SetImport,
     SetPlaylist(String),
     SetTrack(usize),

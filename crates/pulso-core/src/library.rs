@@ -301,9 +301,165 @@ pub fn suggest(lib: &Library, cur: &str, cands: &[String], played: &[String], pr
     out
 }
 
+/// Curva de energia para ordenar a playlist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Curve {
+    /// Cresce aos poucos do começo ao fim.
+    Progressiva,
+    /// Sobe, chega num clímax, respira e volta (três ondas).
+    Ondas,
+    /// Alta o tempo todo, com pequenas variações.
+    PeakTime,
+}
+
+impl Curve {
+    pub const ALL: [Curve; 3] = [Curve::Progressiva, Curve::Ondas, Curve::PeakTime];
+    pub fn label(self) -> &'static str {
+        match self {
+            Curve::Progressiva => "Progressiva",
+            Curve::Ondas => "Ondas",
+            Curve::PeakTime => "Peak time",
+        }
+    }
+    /// Energia-alvo (1–10) na posição `x` (0..1) do set.
+    pub fn target(self, x: f32) -> f32 {
+        match self {
+            Curve::Progressiva => 3.0 + 6.0 * x,
+            Curve::Ondas => 5.5 + 3.5 * (x * std::f32::consts::TAU * 1.5 - std::f32::consts::FRAC_PI_2).sin() * (0.6 + 0.4 * x),
+            Curve::PeakTime => 8.5 + 0.8 * (x * std::f32::consts::TAU * 3.0).sin(),
+        }
+    }
+}
+
+fn energy_of(id: &str, prefs: &HashMap<String, Pref>, pl: Option<&Pref>) -> f32 {
+    let e = pref_of(id, prefs, pl).energy;
+    if e == 0 {
+        5.0
+    } else {
+        e as f32
+    }
+}
+
+/// Custo de tocar `b` depois de `a`: BPM (com metade/dobro) e tom.
+fn link_cost(lib: &Library, a: &str, b: &str) -> f32 {
+    let (Some(ta), Some(tb)) = (lib.tracks.get(a), lib.tracks.get(b)) else { return 1.0 };
+    let bpm = (bpm_diff(ta.bpm, tb.bpm) / 0.08).min(1.0);
+    let key = match (camelot(&ta.key), camelot(&tb.key)) {
+        (Some(x), Some(y)) => match key_dist(x, y) {
+            0 => 0.0,
+            1 => 0.15,
+            2 => 0.6,
+            _ => 0.9,
+        },
+        _ => 0.5,
+    };
+    0.6 * bpm + 0.4 * key
+}
+
+/// Custo total de uma ordem: transições + distância da energia à curva.
+fn order_cost(lib: &Library, ids: &[String], prefs: &HashMap<String, Pref>, pl: Option<&Pref>, curve: Curve) -> f32 {
+    let n = ids.len().max(2) as f32 - 1.0;
+    let mut c = 0.0;
+    for (i, id) in ids.iter().enumerate() {
+        let x = i as f32 / n;
+        c += (energy_of(id, prefs, pl) - curve.target(x)).abs() / 9.0;
+        if i > 0 {
+            c += link_cost(lib, &ids[i - 1], id);
+        }
+    }
+    c
+}
+
+/// Ordena a playlist pela curva: escolha gulosa (a faixa que melhor emenda e
+/// mais se aproxima da energia-alvo da posição) e depois busca local trocando
+/// pares enquanto o custo total cai. Faixas sem energia definida contam como 5.
+pub fn order(lib: &Library, ids: &[String], prefs: &HashMap<String, Pref>, pl: Option<&Pref>, curve: Curve) -> Vec<String> {
+    let n = ids.len();
+    if n < 3 {
+        return ids.to_vec();
+    }
+    let mut left: Vec<String> = ids.to_vec();
+    let mut out: Vec<String> = Vec::with_capacity(n);
+    let span = (n - 1) as f32;
+    // começa pela faixa mais perto da energia inicial
+    let first = (0..left.len())
+        .min_by(|&a, &b| {
+            let fa = (energy_of(&left[a], prefs, pl) - curve.target(0.0)).abs();
+            let fb = (energy_of(&left[b], prefs, pl) - curve.target(0.0)).abs();
+            fa.total_cmp(&fb)
+        })
+        .unwrap_or(0);
+    out.push(left.swap_remove(first));
+    while !left.is_empty() {
+        let x = out.len() as f32 / span;
+        let prev = out.last().cloned().unwrap_or_default();
+        let best = (0..left.len())
+            .min_by(|&a, &b| {
+                let ca = link_cost(lib, &prev, &left[a]) + (energy_of(&left[a], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
+                let cb = link_cost(lib, &prev, &left[b]) + (energy_of(&left[b], prefs, pl) - curve.target(x)).abs() / 9.0 * 1.5;
+                ca.total_cmp(&cb)
+            })
+            .unwrap_or(0);
+        out.push(left.swap_remove(best));
+    }
+    // busca local: troca pares enquanto melhora (limitado para playlists grandes)
+    let mut cost = order_cost(lib, &out, prefs, pl, curve);
+    let mut improved = true;
+    let mut rounds = 0;
+    let max_rounds = if n > 200 { 0 } else if n > 120 { 3 } else { 20 };
+    while improved && rounds < max_rounds {
+        improved = false;
+        rounds += 1;
+        for i in 0..n {
+            for j in i + 1..n {
+                out.swap(i, j);
+                let c = order_cost(lib, &out, prefs, pl, curve);
+                if c + 1e-4 < cost {
+                    cost = c;
+                    improved = true;
+                } else {
+                    out.swap(i, j);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Playlist M3U8 (o Rekordbox importa como playlist nova; nada muda na coleção).
+pub fn m3u8(lib: &Library, ids: &[String]) -> String {
+    let mut s = String::from("#EXTM3U\n");
+    for id in ids {
+        if let Some(t) = lib.tracks.get(id) {
+            s.push_str(&format!("#EXTINF:{:.0},{} - {}\n{}\n", t.secs, t.artist, t.name, t.location.replace('/', "\\")));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordem_progressiva_sobe_a_energia_e_m3u8_sai_certo() {
+        let mut lib = Library::default();
+        let mut prefs = HashMap::new();
+        let ids: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        // energias embaralhadas, BPMs iguais
+        for (i, e) in [9u8, 2, 7, 4, 8, 3, 6, 5].iter().enumerate() {
+            let id = format!("t{i}");
+            lib.tracks.insert(id.clone(), Track { id: id.clone(), name: format!("F{i}"), artist: "X".into(), bpm: 140.0, key: "8A".into(), secs: 200.0, location: format!("C:/m/{i}.mp3"), ..Default::default() });
+            prefs.insert(id, Pref { energy: *e, ..Default::default() });
+        }
+        let o = order(&lib, &ids, &prefs, None, Curve::Progressiva);
+        let es: Vec<u8> = o.iter().map(|id| prefs[id].energy).collect();
+        assert_eq!(o.len(), 8);
+        assert!(es.windows(2).filter(|w| w[1] >= w[0]).count() >= 6, "energia subindo: {es:?}");
+        let m = m3u8(&lib, &o);
+        assert!(m.starts_with("#EXTM3U\n#EXTINF:200,X - F"));
+        assert!(m.contains("C:\\m\\"), "{m}");
+    }
 
     const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <DJ_PLAYLISTS Version="1.0.0">
