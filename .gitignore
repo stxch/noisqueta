@@ -4,3 +4,10 @@
 *.mkv
 *.mp4
 /tools/ref-web.html
+
+# fica só local (fotos pessoais e notas de desenvolvimento)
+/refs/
+/crates/pulso/assets/camisa.jpg
+/crates/pulso/assets/nqt header.jpg
+/CLAUDE.md
+/TESTAR.md

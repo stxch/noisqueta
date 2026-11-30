@@ -345,6 +345,30 @@ fn profiles_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 }
 
+/// Atualização: versão atual, o que o GitHub tem e o botão de reiniciar.
+fn update_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    use crate::update::State;
+    section(ui, "Atualização", true, |ui| {
+        let v = crate::update::VERSION;
+        let line = match &u.update {
+            State::Off => format!("versão {v} · verificação desligada"),
+            State::Checking => format!("versão {v} · procurando versão nova…"),
+            State::UpToDate => format!("versão {v} · você está na mais nova"),
+            State::Downloading(n) => format!("versão {v} · baixando a {n}…"),
+            State::Ready { version, .. } => format!("versão {v} · a {version} já foi baixada e instala quando você fechar o app"),
+            State::Available(n) => format!("versão {v} · a {n} saiu (baixe em github.com/{})", crate::update::REPO),
+            State::Error(e) => format!("versão {v} · não deu para verificar ({e})"),
+        };
+        ui.label(RichText::new(line).small());
+        ui.horizontal(|ui| {
+            if matches!(u.update, State::Ready { .. }) && ui.button("Reiniciar e atualizar agora").on_hover_text("Fecha (terminando a gravação, se houver), instala e abre de novo.").clicked() {
+                u.actions.push(Action::UpdateNow);
+            }
+            u.changed |= ui.checkbox(&mut u.p.auto_update, "procurar atualização ao abrir").changed();
+        });
+    });
+}
+
 /// Logo por cima do visual: nada, escudo NQT ou o PNG do DJ.
 fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Logo na tela", true, |ui| {
@@ -870,6 +894,7 @@ pub enum Action {
     SetAnalyze,
     OverlayPick,
     PhraseSync,
+    UpdateNow,
     ProfileApply(Box<pulso_core::share::Profile>),
     Msg(String),
     MemorySave(bool),
@@ -920,6 +945,7 @@ pub struct CamRow {
 }
 
 pub struct UiCtx<'a> {
+    pub update: crate::update::State,
     pub p: &'a mut Params,
     pub sig: &'a Signals,
     pub status: &'a AudioStatus,
@@ -1566,6 +1592,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 
     // ---------- saída ----------
+    update_section(ui, u);
     section(ui, "Saída (projetor / TV no HDMI)", true, |ui| {
         let sel = if u.p.output.monitor.is_empty() { "automático (a outra tela)".to_string() } else { label_of(u.monitors, &u.p.output.monitor) };
         egui::ComboBox::from_id_salt("mon").width(350.0).selected_text(sel).show_ui(ui, |ui| {

@@ -215,6 +215,8 @@ pub struct Params {
     pub genre: String,
     /// Com a playlist do set, o perfil vem do gênero da faixa/playlist.
     pub genre_auto: bool,
+    /// Procura versão nova no GitHub ao abrir e instala ao fechar.
+    pub auto_update: bool,
     /// Logo por cima do visual.
     pub overlay: OverlayConfig,
 }
@@ -407,6 +409,7 @@ impl Default for Params {
             blocks: Default::default(),
             genre: String::new(),
             genre_auto: true,
+            auto_update: true,
             overlay: Default::default(),
         }
     }

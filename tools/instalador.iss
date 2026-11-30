@@ -29,6 +29,9 @@ WizardStyle=modern
 LicenseFile=..\LICENSE.md
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; atualização automática: o app fecha antes; se algo ainda segurar o exe, fecha
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -47,3 +50,11 @@ Name: "{userdesktop}\NOISQUETA"; Filename: "{app}\NOISQUETA.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\NOISQUETA.exe"; Description: "Abrir o NOISQUETA agora"; Flags: nowait postinstall skipifsilent
+; atualização pelo botão "Reiniciar e atualizar": reabre no fim, mesmo em silêncio
+Filename: "{app}\NOISQUETA.exe"; Flags: nowait; Check: Reabrir
+
+[Code]
+function Reabrir: Boolean;
+begin
+  Result := Pos('/REABRIR', Uppercase(GetCmdTail)) > 0;
+end;

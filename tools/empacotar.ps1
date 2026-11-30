@@ -10,6 +10,10 @@ $dist = 'C:\dev\pulso-dist'
 $out = Join-Path $dist 'NOISQUETA'
 
 Push-Location $root
+# versão do Cargo.toml (workspace) vira a do instalador e a tag do release
+$ver = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$env:NOISQUETA_VERSAO = $ver
+Write-Host "versao $ver"
 cargo build --release -p pulso --target-dir C:/dev/pulso-dist-target --config profile.release.debug=false
 if ($LASTEXITCODE -ne 0) { throw 'build falhou' }
 Pop-Location

@@ -30,6 +30,7 @@ pub fn run() -> Result<()> {
     let mut app = App::new();
     el.run_app(&mut app)?;
     app.p.save();
+    crate::update::install_on_exit(&app.upd, app.upd_reopen);
     Ok(())
 }
 
@@ -272,6 +273,11 @@ pub struct App {
     gpu_lost: Arc<std::sync::atomic::AtomicBool>,
     /// Logo já carregado na GPU (modo + arquivo), para recarregar só quando muda.
     overlay_key: String,
+    /// Atualização automática (thread de verificação/download).
+    upd: crate::update::Shared,
+    /// Fechar para atualizar e reabrir.
+    upd_reopen: bool,
+    quit: bool,
 }
 
 fn source_of(p: &Params) -> Source {
@@ -286,6 +292,7 @@ fn source_of(p: &Params) -> Source {
 impl App {
     fn new() -> Self {
         let p = Params::load();
+        let p_auto_update = p.auto_update;
         let audio = AudioEngine::start(source_of(&p));
         audio.set_sens([p.s_b, p.s_m, p.s_h]);
         let (media_tx, media_rx) = mpsc::channel();
@@ -390,6 +397,9 @@ impl App {
             auto_genre: "",
             gpu_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             overlay_key: String::new(),
+            upd: crate::update::start(p_auto_update),
+            upd_reopen: false,
+            quit: false,
         }
     }
 
@@ -1453,6 +1463,10 @@ impl App {
             }
             Action::SetAnalyze => self.analysis_start(),
             Action::PhraseSync => self.tr.phrase_sync(),
+            Action::UpdateNow => {
+                self.upd_reopen = true;
+                self.quit = true;
+            }
             Action::Msg(m) => self.flash_msg(m),
             Action::ProfileApply(pr) => {
                 let before = self.p.theme_id();
@@ -2073,6 +2087,7 @@ impl App {
             media: media_rows,
             rec: rec_ui,
             preset_name: &mut self.preset_name,
+            update: self.upd.lock().map(|s| s.clone()).unwrap_or(crate::update::State::Off),
             media_error: self.media.error.as_deref(),
             cameras: &self.cameras,
             ffmpeg_ok: self.ffmpeg_ok,
@@ -2172,6 +2187,26 @@ fn load_media(paths: Vec<std::path::PathBuf>, tx: mpsc::Sender<MediaMsg>) {
     });
 }
 
+impl App {
+    /// Fecha o app: salva, termina a gravação (até 3 min) e sai do laço.
+    fn shutdown(&mut self, el: &ActiveEventLoop) {
+        self.p.save();
+        if self.rec.is_some() {
+            self.rec_toggle();
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(180) {
+                if !matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.sys_on.store(false, std::sync::atomic::Ordering::Relaxed);
+        output::keep_awake(false);
+        el.exit();
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gpu.is_none() {
@@ -2193,23 +2228,7 @@ impl ApplicationHandler for App {
         match &event {
             // fechar a janela de saída (Alt+F4 sem querer no projetor) não encerra o set:
             // só a janela do painel fecha o Pulso
-            WindowEvent::CloseRequested if is_ctrl => {
-                self.p.save();
-                // gravando: fecha o vídeo e gera o MP4 antes de sair (até 3 min)
-                if self.rec.is_some() {
-                    self.rec_toggle();
-                    let t0 = Instant::now();
-                    while t0.elapsed() < Duration::from_secs(180) {
-                        if !matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(_))) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-                self.sys_on.store(false, std::sync::atomic::Ordering::Relaxed);
-                output::keep_awake(false);
-                el.exit();
-            }
+            WindowEvent::CloseRequested if is_ctrl => self.shutdown(el),
             WindowEvent::CloseRequested => {
                 if self.p.output.fullscreen {
                     self.toggle_fullscreen();
@@ -2230,6 +2249,11 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.quit {
+            self.quit = false;
+            self.shutdown(el);
+            return;
+        }
         if self.gpu_lost.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.recover_gpu(el);
         }
