@@ -25,7 +25,7 @@ Você toca. O NOISQUETA filma, corta no tempo da música, põe o visual por cima
 - **Grava o set pronto para postar.** Vídeo + áudio do master em MP4, faixas separadas para ajustar no editor, **até 3 cortes verticais 9:16 dos drops** e uma legenda com hashtags, tudo numa pasta por gravação.
 - **Visual por cima.** 16 temas (família Câmera: Visão Noturna, Espelho 360, VHS, Cybershot, Found Footage, Recorte; e Xerox, like simas, Analógico, Psicodélico, Pressão, Retícula, Fósforo, Subsolo, Estilhaço, Sangria), 12 transições, estilo do set (dark ↔ colorido, paletas, intensidade), blocos do set e o seu logo no canto.
 - **Seguro para a pista.** Limitador de flash (no máximo 3 por segundo, 2 no Safe Mode), strobo nunca acima de 8 Hz, blackout e botão de pânico.
-- **Feito para o set ao vivo.** 1080p a 144 fps numa RTX 3050, gravando ao mesmo tempo; Modo Lite para vídeo integrado Intel.
+- **Leve ao lado do Rekordbox.** 60 fps por padrão, painel quase parado quando está atrás de outra janela; ~10% de um núcleo do processador numa RTX 3050. Modo Lite para vídeo integrado Intel.
 - **Atualiza sozinho.** Ao abrir, procura versão nova aqui nos Releases, baixa em segundo plano e instala quando você fecha o app (nunca no meio do set).
 
 ## Instalar
@@ -44,6 +44,8 @@ Prefere sem instalar? Baixe o `NOISQUETA-windows.zip`, extraia e abra o `NOISQUE
 1. **Áudio.** No Rekordbox: *Preferências → Áudio → PC MASTER OUT* ligado. O NOISQUETA acha sozinho onde o Rekordbox está tocando ("Rekordbox tocando em …"). A linha *sinal X%* tem que se mexer com a música. Sem Rekordbox, qualquer som do PC serve para testar.
 2. **Câmeras** (aba *Câmeras*). Adicione a webcam e/ou ligue a câmera do celular: aparece um QR; leia com a câmera do celular na mesma rede Wi-Fi e aceite o aviso de certificado (é o seu próprio PC). Dê um papel para cada câmera.
 3. **Projetor** (opcional). HDMI e Windows em *Estender* (Windows + P). A tela cheia vai sozinha para o projetor; o painel fica no notebook.
+   **Sem projetor** (o comum): a saída vira uma **miniatura flutuante** sempre por cima, para deixar num canto do Rekordbox (arraste clicando nela), ou fica **escondida** e tudo roda em segundo plano, inclusive a gravação. Escolha em *Sistema → Saída*.
+   **Preview no celular:** com a câmera do celular ligada, abra `https://<ip>:47800/ver` (o endereço aparece na aba *Câmeras*) em qualquer celular na mesma rede e use como monitor.
 4. **REC.** Botão vermelho no topo. Ao parar, a pasta da gravação em `Vídeos\NOISQUETA` tem o vídeo completo, os cortes 9:16 e a legenda.
 
 ### Atalhos
@@ -65,6 +67,9 @@ Prefere sem instalar? Baixe o `NOISQUETA-windows.zip`, extraia e abra o `NOISQUE
 
 - **Quem entra quando** (aba *Câmeras*): uma tabela papel × momento (groove, build-up, drop, breakdown). Exemplo: público só no drop, controladora só no build-up. O controle *ritmo dos cortes* deixa mais calmo ou mais picotado.
 - **A câmera Principal nunca gira** (é o foco do vídeo). Para deixar as outras girarem com os efeitos, marque *câmeras não principais podem girar*.
+- **Cada câmera do seu jeito:** lente própria (olho de peixe, câmera 360 "planetinha" ou espelho convexo de ônibus) com a intensidade numa barra, e um tema próprio que entra junto com o corte.
+- **Dinamismo:** cada corte entra com um impulso de zoom e a imagem se move devagar até o próximo. Barra *dinamismo* (0 = corte seco e imagem parada).
+- **Brilho e ambiente** (aba *Visual*): no automático, a luz do lugar é lida pelas câmeras (pista escura tira o excesso de brilho; lugar claro sobe brilho, contraste e cor) e a exposição da câmera é corrigida sozinha. Brilho, contraste, saturação e gama à mão.
 - **Intensidade:** *Estilo do set* (clima, paleta, velocidade, intensidade, densidade, flash) e *força dos efeitos* em *Pads e FX*.
 - **Efeitos:** marque em cada pad o mesmo efeito que está no Rekordbox; o MIC LEVEL da FLX4 escolhe o Beat FX visual; o knob CFX segue o Sound Color FX escolhido.
 - **Gênero:** perfis de minimal, deeptech, UKG, dubstep/140, grime, jungle, DnB, liquid, techno, hard techno e funk/baile ajustam o peso do kick, o swing e o ritmo dos cortes. Com a playlist do Rekordbox importada, o perfil segue o gênero de cada faixa.
