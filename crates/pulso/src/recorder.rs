@@ -1,0 +1,516 @@
+//! Gravação do set: vídeo do visual (sem interface) + áudio do master.
+//!
+//! - Vídeo: quadros NV12 lidos da GPU (`Renderer::rec_*`) vão por um canal para
+//!   uma thread que escreve no stdin de um ffmpeg (NVENC, ou x264 sem NVIDIA),
+//!   gerando um `.parcial.mkv`. O índice de cada quadro vem do relógio da
+//!   gravação: se a saída ao vivo engasgar, o quadro anterior é repetido e o
+//!   vídeo não perde a sincronia com o áudio.
+//! - Áudio: outra thread lê a cópia estéreo da captura (`TapShared`) e grava um
+//!   `.parcial.wav` (16 bits), completando com silêncio quando a saída do
+//!   Windows fica parada. O cabeçalho é reescrito a cada segundo: se o app cair,
+//!   os dois arquivos continuam legíveis.
+//! - No fim, os dois viram um `.mp4` (vídeo copiado, áudio AAC 320k) e os
+//!   parciais são apagados. Parciais esquecidos aparecem no painel para recuperar.
+
+use anyhow::{anyhow, Context, Result};
+use pulso_audio::TapShared;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecOptions {
+    pub w: u32,
+    pub h: u32,
+    pub fps: u32,
+    pub codec: Codec,
+    pub folder: PathBuf,
+    /// Atraso aplicado ao áudio no MP4 final (ms; negativo adianta).
+    pub sync_ms: f32,
+}
+
+/// Contadores lidos pelo painel.
+#[derive(Default)]
+pub struct RecStats {
+    pub written: AtomicU64,
+    pub duplicated: AtomicU64,
+    pub dropped: AtomicU64,
+    pub audio_samples: AtomicU64,
+    pub silence_samples: AtomicU64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Finish {
+    Working(String),
+    Done(PathBuf),
+    Failed(String),
+}
+
+fn no_window(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+/// Hora local para o nome do arquivo ("2026-11-29_23h10").
+pub fn stamp() -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(t: *mut SystemTime);
+        }
+        let mut t = SystemTime::default();
+        // SAFETY: a função só preenche a struct apontada
+        unsafe { GetLocalTime(&mut t) };
+        format!("{:04}-{:02}-{:02}_{:02}h{:02}m{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    }
+}
+
+pub fn default_folder() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join("Videos").join("Pulso")
+}
+
+fn bitrate_mbps(w: u32, h: u32, fps: u32, codec: Codec) -> f32 {
+    // o grão do Pulso comprime mal: taxa alta de propósito
+    let px = (w * h) as f32 / (1920.0 * 1080.0);
+    let base = 25.0 * px.powf(0.85) * (fps as f32 / 60.0).max(0.5);
+    if codec == Codec::Hevc { base * 0.7 } else { base }
+}
+
+fn encoder_args(o: &RecOptions, nvenc: bool) -> Vec<String> {
+    let br = bitrate_mbps(o.w, o.h, o.fps, o.codec);
+    let s = |x: &str| x.to_string();
+    let mut a: Vec<String> = vec![];
+    if nvenc {
+        a.extend([s("-c:v"), s(if o.codec == Codec::Hevc { "hevc_nvenc" } else { "h264_nvenc" })]);
+        a.extend(["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-spatial-aq", "1"].map(s));
+        a.extend([s("-b:v"), format!("{br:.0}M"), s("-maxrate"), format!("{:.0}M", br * 1.6), s("-bufsize"), format!("{:.0}M", br * 2.0)]);
+        a.extend([s("-g"), (o.fps * 2).to_string(), s("-bf"), s("2")]);
+    } else {
+        a.extend([s("-c:v"), s(if o.codec == Codec::Hevc { "libx265" } else { "libx264" })]);
+        a.extend(["-preset", "veryfast", "-crf", "20"].map(s));
+    }
+    a.extend(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"].map(s));
+    a
+}
+
+fn spawn_ffmpeg(o: &RecOptions, nvenc: bool, out: &Path, log: &Path) -> Result<Child> {
+    let ff = pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado (winget install Gyan.FFmpeg)"))?;
+    let errlog = std::fs::File::create(log).context("criar log do ffmpeg")?;
+    let mut c = Command::new(ff);
+    no_window(&mut c);
+    c.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-s"]);
+    c.arg(format!("{}x{}", o.w, o.h)).args(["-framerate", &o.fps.to_string(), "-i", "-"]);
+    c.args(encoder_args(o, nvenc));
+    c.args(["-f", "matroska"]).arg(out);
+    Ok(c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::from(errlog)).spawn()?)
+}
+
+pub struct Recorder {
+    pub opts: RecOptions,
+    pub stats: Arc<RecStats>,
+    pub base: PathBuf,
+    pub encoder: &'static str,
+    start: Instant,
+    frame_tx: Option<SyncSender<(u64, Vec<u8>)>>,
+    pool_rx: Receiver<Vec<u8>>,
+    last_index: Option<u64>,
+    video: Option<std::thread::JoinHandle<Result<()>>>,
+    audio: Option<std::thread::JoinHandle<Result<()>>>,
+    stop: Arc<AtomicBool>,
+    tap: TapShared,
+}
+
+fn partial(base: &Path, ext: &str) -> PathBuf {
+    PathBuf::from(format!("{}.parcial.{ext}", base.display()))
+}
+
+impl Recorder {
+    pub fn start(opts: RecOptions, tap: TapShared) -> Result<Self> {
+        std::fs::create_dir_all(&opts.folder).with_context(|| format!("criar {}", opts.folder.display()))?;
+        let base = opts.folder.join(format!("pulso-{}", stamp()));
+        let mkv = partial(&base, "mkv");
+        let wav = partial(&base, "wav");
+        let log = partial(&base, "log");
+        let frame_size = (opts.w * opts.h * 3 / 2) as usize;
+
+        // NVENC primeiro; se o ffmpeg morrer logo de cara, cai para x264
+        let mut child = spawn_ffmpeg(&opts, true, &mkv, &log)?;
+        let mut encoder = if opts.codec == Codec::Hevc { "HEVC (NVENC)" } else { "H.264 (NVENC)" };
+        std::thread::sleep(Duration::from_millis(300));
+        if let Ok(Some(_)) = child.try_wait() {
+            log::warn!("NVENC indisponível; gravando com x264 (mais pesado para o processador)");
+            child = spawn_ffmpeg(&opts, false, &mkv, &log)?;
+            encoder = if opts.codec == Codec::Hevc { "HEVC (x265, processador)" } else { "H.264 (x264, processador)" };
+        }
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("ffmpeg sem stdin"))?;
+
+        let stats = Arc::new(RecStats::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (frame_tx, frame_rx) = sync_channel::<(u64, Vec<u8>)>(6);
+        let (pool_tx, pool_rx) = sync_channel::<Vec<u8>>(10);
+        for _ in 0..8 {
+            let _ = pool_tx.try_send(Vec::with_capacity(frame_size));
+        }
+        let st = stats.clone();
+        let video = std::thread::Builder::new()
+            .name("pulso-rec-video".into())
+            .spawn(move || video_writer(child, stdin, frame_rx, pool_tx, st))?;
+        tap.set_on(true);
+        let (st, sp, tp) = (stats.clone(), stop.clone(), tap.clone());
+        let audio = std::thread::Builder::new().name("pulso-rec-audio".into()).spawn(move || audio_writer(&wav, tp, sp, st))?;
+        log::info!("gravando {}×{} {} fps em {} ({encoder})", opts.w, opts.h, opts.fps, base.display());
+        Ok(Self {
+            opts,
+            stats,
+            base,
+            encoder,
+            start: Instant::now(),
+            frame_tx: Some(frame_tx),
+            pool_rx,
+            last_index: None,
+            video: Some(video),
+            audio: Some(audio),
+            stop,
+            tap,
+        })
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    /// Índice do quadro a capturar agora (ou `None` se o deste instante já foi).
+    pub fn want_frame(&mut self) -> Option<u64> {
+        let idx = (self.start.elapsed().as_secs_f64() * self.opts.fps as f64) as u64;
+        if self.last_index.is_some_and(|l| idx <= l) {
+            return None;
+        }
+        self.last_index = Some(idx);
+        Some(idx)
+    }
+
+    /// Entrega um quadro NV12 lido da GPU. Nunca bloqueia: fila cheia = descarte
+    /// (a thread de vídeo repete o anterior para manter o tempo).
+    pub fn submit(&mut self, index: u64, nv12: &[u8]) {
+        let Some(tx) = &self.frame_tx else { return };
+        let mut buf = self.pool_rx.try_recv().unwrap_or_default();
+        buf.clear();
+        buf.extend_from_slice(nv12);
+        match tx.try_send((index, buf)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Tamanho atual dos arquivos parciais (bytes).
+    pub fn size(&self) -> u64 {
+        ["mkv", "wav"].iter().filter_map(|e| std::fs::metadata(partial(&self.base, e)).ok()).map(|m| m.len()).sum()
+    }
+
+    /// Para e finaliza o MP4 numa thread; o estado vai para `finish`.
+    pub fn stop(mut self, finish: Arc<Mutex<Finish>>) {
+        self.tap.set_on(false);
+        self.stop.store(true, Ordering::Relaxed);
+        self.frame_tx = None; // fecha o canal: a thread de vídeo termina e fecha o ffmpeg
+        let (video, audio) = (self.video.take(), self.audio.take());
+        let base = self.base.clone();
+        let sync = self.opts.sync_ms;
+        if let Ok(mut f) = finish.lock() {
+            *f = Finish::Working("Fechando o vídeo…".into());
+        }
+        std::thread::spawn(move || {
+            let mut errs = vec![];
+            if let Some(Err(e)) = video.map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("thread de vídeo caiu")))) {
+                errs.push(format!("vídeo: {e:#}"));
+            }
+            if let Some(Err(e)) = audio.map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("thread de áudio caiu")))) {
+                errs.push(format!("áudio: {e:#}"));
+            }
+            if let Ok(mut f) = finish.lock() {
+                *f = Finish::Working("Gerando o MP4…".into());
+            }
+            let r = finalize(&base, sync);
+            if let Ok(mut f) = finish.lock() {
+                *f = match r {
+                    Ok(p) if errs.is_empty() => Finish::Done(p),
+                    Ok(p) => Finish::Failed(format!("{} (o MP4 saiu em {})", errs.join("; "), p.display())),
+                    Err(e) => Finish::Failed(format!("{e:#}{}", if errs.is_empty() { String::new() } else { format!(" · {}", errs.join("; ")) })),
+                };
+            }
+        });
+    }
+}
+
+fn video_writer(mut child: Child, mut stdin: ChildStdin, rx: Receiver<(u64, Vec<u8>)>, pool: SyncSender<Vec<u8>>, st: Arc<RecStats>) -> Result<()> {
+    let mut next: u64 = 0; // próximo índice que o ffmpeg espera
+    let mut last: Option<Vec<u8>> = None;
+    let mut result = Ok(());
+    while let Ok((idx, buf)) = rx.recv() {
+        if idx < next {
+            let _ = pool.try_send(buf); // atrasado: já preenchido com repetição
+            continue;
+        }
+        // buraco (saída ao vivo engasgou ou quadro descartado): repete o anterior
+        if let Some(prev) = &last {
+            while next < idx {
+                if let Err(e) = stdin.write_all(prev) {
+                    result = Err(anyhow!("escrever no ffmpeg: {e}"));
+                    break;
+                }
+                st.duplicated.fetch_add(1, Ordering::Relaxed);
+                next += 1;
+            }
+        }
+        next = idx;
+        if let Err(e) = stdin.write_all(&buf) {
+            result = Err(anyhow!("escrever no ffmpeg: {e} (veja o .parcial.log)"));
+            break;
+        }
+        st.written.fetch_add(1, Ordering::Relaxed);
+        next += 1;
+        if let Some(old) = last.replace(buf) {
+            let _ = pool.try_send(old);
+        }
+    }
+    drop(stdin); // fim do vídeo: o ffmpeg fecha o MKV
+    let status = child.wait().context("esperar o ffmpeg")?;
+    if result.is_ok() && !status.success() {
+        result = Err(anyhow!("ffmpeg terminou com erro ({status}); veja o .parcial.log"));
+    }
+    result
+}
+
+/// WAV PCM 16 bits estéreo com o cabeçalho reescrito a cada segundo.
+struct Wav {
+    f: std::fs::File,
+    data_bytes: u32,
+    sr: u32,
+}
+
+impl Wav {
+    fn create(path: &Path, sr: u32) -> Result<Self> {
+        let mut w = Self { f: std::fs::File::create(path)?, data_bytes: 0, sr };
+        w.header()?;
+        Ok(w)
+    }
+    fn header(&mut self) -> Result<()> {
+        let (ch, bits) = (2u16, 16u16);
+        let block = ch * bits / 8;
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&(36 + self.data_bytes).to_le_bytes());
+        h.extend_from_slice(b"WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&ch.to_le_bytes());
+        h.extend_from_slice(&self.sr.to_le_bytes());
+        h.extend_from_slice(&(self.sr * block as u32).to_le_bytes());
+        h.extend_from_slice(&block.to_le_bytes());
+        h.extend_from_slice(&bits.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&self.data_bytes.to_le_bytes());
+        let pos = self.f.stream_position()?;
+        self.f.seek(SeekFrom::Start(0))?;
+        self.f.write_all(&h)?;
+        self.f.seek(SeekFrom::Start(pos.max(44)))?;
+        Ok(())
+    }
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.f.write_all(bytes)?;
+        self.data_bytes = self.data_bytes.saturating_add(bytes.len() as u32);
+        Ok(())
+    }
+}
+
+fn audio_writer(path: &Path, tap: TapShared, stop: Arc<AtomicBool>, st: Arc<RecStats>) -> Result<()> {
+    let mut buf: Vec<f32> = Vec::with_capacity(48000 * 2);
+    // descarta o que já estava na fila: o áudio começa junto com o vídeo
+    buf.clear();
+    let first_sr = tap.read(&mut buf);
+    buf.clear();
+    let sr = first_sr.unwrap_or(48000);
+    let mut wav = Wav::create(path, sr)?;
+    let t0 = Instant::now();
+    let mut frames: u64 = 0; // amostras estéreo gravadas
+    let mut bytes: Vec<u8> = Vec::with_capacity(48000 * 4);
+    let mut last_hdr = Instant::now();
+    loop {
+        let stopping = stop.load(Ordering::Relaxed);
+        buf.clear();
+        let cur_sr = tap.read(&mut buf);
+        bytes.clear();
+        if cur_sr == Some(sr) {
+            for s in &buf {
+                bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+            }
+            frames += (buf.len() / 2) as u64;
+            st.audio_samples.fetch_add((buf.len() / 2) as u64, Ordering::Relaxed);
+        }
+        // saída parada (loopback não manda pacotes), demonstração ou troca de
+        // dispositivo: completa com silêncio para o áudio não atrasar em relação ao vídeo
+        let expected = (t0.elapsed().as_secs_f64() * sr as f64) as u64;
+        let slack = (sr / 10) as u64; // 100 ms de tolerância (o Windows entrega em blocos)
+        if expected > frames + slack {
+            let fill = expected - frames - slack / 5;
+            bytes.resize(bytes.len() + fill as usize * 4, 0);
+            frames += fill;
+            st.silence_samples.fetch_add(fill, Ordering::Relaxed);
+        }
+        if !bytes.is_empty() {
+            wav.write(&bytes)?;
+        }
+        if last_hdr.elapsed() >= Duration::from_secs(1) {
+            wav.header()?;
+            last_hdr = Instant::now();
+        }
+        if stopping {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wav.header()?;
+    wav.f.flush()?;
+    Ok(())
+}
+
+/// Junta `.parcial.mkv` + `.parcial.wav` num `.mp4` e apaga os parciais.
+pub fn finalize(base: &Path, sync_ms: f32) -> Result<PathBuf> {
+    let ff = pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado"))?;
+    let (mkv, wav, log) = (partial(base, "mkv"), partial(base, "wav"), partial(base, "log"));
+    let mp4 = PathBuf::from(format!("{}.mp4", base.display()));
+    if !mkv.exists() {
+        return Err(anyhow!("vídeo parcial não encontrado: {}", mkv.display()));
+    }
+    let has_wav = std::fs::metadata(&wav).map(|m| m.len() > 44).unwrap_or(false);
+    let mut c = Command::new(ff);
+    no_window(&mut c);
+    c.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&mkv);
+    if has_wav {
+        c.args(["-itsoffset", &format!("{:.3}", sync_ms / 1000.0), "-i"]).arg(&wav);
+        c.args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k"]);
+    } else {
+        c.args(["-map", "0:v:0", "-c:v", "copy"]);
+    }
+    c.args(["-movflags", "+faststart"]).arg(&mp4);
+    let out = c.stdin(Stdio::null()).output().context("rodar ffmpeg")?;
+    if !out.status.success() {
+        return Err(anyhow!("não consegui gerar o MP4: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    for p in [&mkv, &wav, &log] {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(mp4)
+}
+
+/// Gravações interrompidas (o app caiu antes de gerar o MP4).
+pub fn find_partials(folder: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(folder) else { return vec![] };
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_suffix(".parcial.mkv").map(|b| folder.join(b))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Uso do processador do sistema (%), medido entre duas chamadas.
+pub struct CpuMeter {
+    last: Option<(u64, u64)>,
+}
+
+impl CpuMeter {
+    pub fn new() -> Self {
+        Self { last: None }
+    }
+    pub fn sample(&mut self) -> Option<f32> {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+            }
+            let (mut i, mut k, mut u) = (0u64, 0u64, 0u64);
+            // SAFETY: três FILETIME (u64) preenchidos pela função
+            if unsafe { GetSystemTimes(&mut i, &mut k, &mut u) } == 0 {
+                return None;
+            }
+            let busy_total = (k + u, i); // kernel inclui o tempo ocioso
+            let r = self.last.map(|(t0, i0)| {
+                let (dt, di) = (busy_total.0.saturating_sub(t0), busy_total.1.saturating_sub(i0));
+                if dt == 0 { 0.0 } else { (1.0 - di as f32 / dt as f32) * 100.0 }
+            });
+            self.last = Some(busy_total);
+            r
+        }
+        #[cfg(not(windows))]
+        None
+    }
+}
+
+/// Uso da GPU e do encoder da NVIDIA (%), via nvidia-smi. Lento (~100 ms): chamar fora do quadro.
+pub fn nvidia_usage() -> Option<(f32, f32)> {
+    let mut c = Command::new("nvidia-smi");
+    no_window(&mut c);
+    let out = c.args(["--query-gpu=utilization.gpu,utilization.encoder", "--format=csv,noheader,nounits"]).output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut it = s.lines().next()?.split(',').map(|x| x.trim().parse::<f32>().ok());
+    Some((it.next()??, it.next()??))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taxa_de_bits_sobe_com_a_resolucao() {
+        let a = bitrate_mbps(1280, 720, 60, Codec::H264);
+        let b = bitrate_mbps(1920, 1080, 60, Codec::H264);
+        let c = bitrate_mbps(3840, 2160, 60, Codec::H264);
+        assert!(a < b && b < c, "{a} {b} {c}");
+        assert!((b - 25.0).abs() < 0.1);
+        assert!(bitrate_mbps(1920, 1080, 60, Codec::Hevc) < b);
+    }
+
+    #[test]
+    fn nome_com_data() {
+        let s = stamp();
+        assert!(s.len() >= 10 && s.contains('_'), "{s}");
+    }
+}

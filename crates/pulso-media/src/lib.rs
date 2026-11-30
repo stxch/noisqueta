@@ -268,6 +268,19 @@ impl MediaList {
         }
     }
 
+    /// Quadro mais recente da webcam da lista (para o picture-in-picture da
+    /// gravação), mesmo que ela não seja a mídia selecionada.
+    pub fn cam_frame(&mut self) -> Option<FrameRef<'_>> {
+        let it = self.items.iter_mut().find(|x| x.kind == Kind::Cam)?;
+        let Source::Cam { stream: Some(s), .. } = &mut it.src else { return None };
+        s.latest();
+        (s.frames > 0).then_some(FrameRef { w: s.w, h: s.h, rgba: &s.cur })
+    }
+
+    pub fn has_cam(&self) -> bool {
+        self.items.iter().any(|x| x.kind == Kind::Cam)
+    }
+
     /// `tickMedia`: avança GIF/vídeo no ritmo `rate` e devolve o quadro novo, se mudou.
     pub fn tick(&mut self, dt: f32, rate: f32) -> Option<FrameRef<'_>> {
         let i = self.cur?;

@@ -6,6 +6,7 @@
 //! para a janela de saída e para o preview.
 
 use crate::output;
+use crate::recorder;
 use crate::ui::{self, Action, MonInfo, Stats, UiCtx};
 use crate::vis::Vis;
 use anyhow::{Context, Result};
@@ -155,6 +156,8 @@ enum MediaMsg {
     /// Conteúdo de um `pulso-ddj-flx4.json` escolhido no diálogo.
     FlxImport(String),
     Info(String),
+    /// Pasta das gravações escolhida no diálogo.
+    RecFolder(String),
 }
 
 /// Crossfader misturando dois temas (`XF` do web).
@@ -203,6 +206,17 @@ pub struct App {
     thumbs: std::collections::HashMap<u64, egui::TextureHandle>,
     cameras: Vec<String>,
     ffmpeg_ok: bool,
+    rec: Option<recorder::Recorder>,
+    rec_finish: Arc<std::sync::Mutex<recorder::Finish>>,
+    rec_started_ui: bool,
+    /// `--gravar N`: (segundos, já começou)
+    auto_rec: Option<(f32, bool)>,
+    rec_scratch: Vec<u8>,
+    rec_size: (u64, Instant),
+    pip_stream: Option<pulso_media::ffmpeg::Stream>,
+    partials: Vec<std::path::PathBuf>,
+    sys: Arc<std::sync::Mutex<(Option<f32>, Option<(f32, f32)>)>>,
+    sys_on: Arc<std::sync::atomic::AtomicBool>,
     /// Perfil por quadro (ms acumulados): mídia, espera da tela, envio, nº de quadros, painel.
     prof: [f32; 5],
     show_panel: bool,
@@ -229,8 +243,21 @@ impl App {
         let now = Instant::now();
         let mut ctl = Controller::new();
         ctl.preset.load_learned(&p.flx["learned"]);
+        let rec_dir = if p.rec.folder.is_empty() { recorder::default_folder() } else { p.rec.folder.clone().into() };
+        let partials = recorder::find_partials(&rec_dir);
+        if !partials.is_empty() {
+            log::warn!("{} gravação(ões) interrompida(s) em {}", partials.len(), rec_dir.display());
+        }
         // arquivos na linha de comando (ou arrastados em cima do pulso.exe) entram na lista
-        let files: Vec<std::path::PathBuf> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).map(Into::into).collect();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        // --gravar N: grava N segundos sozinho, gera o MP4 e fecha (teste)
+        let auto_rec = args.iter().position(|a| a == "--gravar").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<f32>().ok());
+        let files: Vec<std::path::PathBuf> = args
+            .iter()
+            .enumerate()
+            .filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && args[i - 1] == "--gravar"))
+            .map(|(_, a)| a.into())
+            .collect();
         if !files.is_empty() {
             load_media(files, media_tx.clone());
         }
@@ -269,6 +296,16 @@ impl App {
             thumbs: Default::default(),
             cameras: vec![],
             ffmpeg_ok: pulso_media::ffmpeg::ffmpeg_path().is_some(),
+            rec: None,
+            rec_finish: Arc::new(std::sync::Mutex::new(recorder::Finish::Working(String::new()))),
+            rec_started_ui: false,
+            auto_rec: auto_rec.map(|s| (s, false)),
+            rec_scratch: Vec::new(),
+            rec_size: (0, now),
+            pip_stream: None,
+            partials,
+            sys: Default::default(),
+            sys_on: Default::default(),
             prof: [0.0; 5],
             show_panel: true,
             msg: String::new(),
@@ -514,6 +551,105 @@ impl App {
         }
     }
 
+    fn rec_folder(&self) -> std::path::PathBuf {
+        if self.p.rec.folder.is_empty() { recorder::default_folder() } else { self.p.rec.folder.clone().into() }
+    }
+
+    fn rec_options(&self) -> recorder::RecOptions {
+        let h = match self.p.rec.height {
+            720 => 720,
+            2160 => 2160,
+            _ => 1080,
+        };
+        recorder::RecOptions {
+            w: h * 16 / 9,
+            h,
+            fps: if self.p.rec.fps == 30 { 30 } else { 60 },
+            codec: if self.p.rec.codec == "hevc" { recorder::Codec::Hevc } else { recorder::Codec::H264 },
+            folder: self.rec_folder(),
+            sync_ms: self.p.rec.sync_ms,
+        }
+    }
+
+    fn rec_toggle(&mut self) {
+        if let Some(r) = self.rec.take() {
+            if let Some(g) = self.gpu.as_mut() {
+                g.renderer.rec_end();
+            }
+            self.pip_stream = None;
+            log::info!("gravação parada: {:.0} s, {} quadros", r.elapsed().as_secs_f32(), r.stats.written.load(std::sync::atomic::Ordering::Relaxed));
+            r.stop(self.rec_finish.clone());
+            return;
+        }
+        let opts = self.rec_options();
+        let Some(g) = self.gpu.as_mut() else { return };
+        g.renderer.rec_begin(opts.w, opts.h);
+        match recorder::Recorder::start(opts, self.audio.tap()) {
+            Ok(r) => {
+                self.rec = Some(r);
+                if let Ok(mut f) = self.rec_finish.lock() {
+                    *f = recorder::Finish::Working(String::new());
+                }
+                self.rec_started_ui = true;
+                // PiP: se a webcam não está na lista de mídias, abre uma só para a gravação
+                if self.p.rec.pip && !self.media.has_cam() {
+                    let cam = self.p.camera.clone().or_else(|| pulso_media::ffmpeg::list_cameras().into_iter().next());
+                    if let Some(cam) = cam {
+                        match pulso_media::ffmpeg::Stream::open(pulso_media::ffmpeg::Input::Camera(&cam), 640, 360, 30.0) {
+                            Ok(s) => self.pip_stream = Some(s),
+                            Err(e) => self.flash_msg(format!("Webcam do picture-in-picture: {e}")),
+                        }
+                    }
+                }
+                self.start_sys_meter();
+            }
+            Err(e) => {
+                g.renderer.rec_end();
+                self.flash_msg(format!("Não consegui começar a gravar: {e:#}"));
+            }
+        }
+    }
+
+    /// CPU e GPU (nvidia-smi) a cada 2 s, numa thread, enquanto grava.
+    fn start_sys_meter(&self) {
+        let out = self.sys.clone();
+        let on = self.sys_on.clone();
+        if on.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let mut cpu = recorder::CpuMeter::new();
+            cpu.sample();
+            while on.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                let c = cpu.sample();
+                let g = recorder::nvidia_usage();
+                if let Ok(mut s) = out.lock() {
+                    *s = (c, g);
+                }
+            }
+        });
+    }
+
+    fn rec_recover(&mut self, i: usize) {
+        let Some(base) = self.partials.get(i).cloned() else { return };
+        self.partials.remove(i);
+        let fin = self.rec_finish.clone();
+        let sync = self.p.rec.sync_ms;
+        if let Ok(mut f) = fin.lock() {
+            *f = recorder::Finish::Working("Recuperando a gravação interrompida…".into());
+        }
+        std::thread::spawn(move || {
+            let r = recorder::finalize(&base, sync);
+            if let Ok(mut f) = fin.lock() {
+                *f = match r {
+                    Ok(p) => recorder::Finish::Done(p),
+                    Err(e) => recorder::Finish::Failed(format!("{e:#}")),
+                };
+            }
+        });
+    }
+
     /// Build-up e drop detectados no áudio: a tensão fecha a imagem (como cortar o
     /// grave no EQ) e o drop explode; opcionalmente troca de tema com queima de flash.
     fn apply_drop(&mut self) {
@@ -675,6 +811,24 @@ impl App {
                 self.dirty = true;
             }
             Action::ToggleFullscreen => self.toggle_fullscreen(),
+            Action::RecToggle => self.rec_toggle(),
+            Action::RecRecover(i) => self.rec_recover(i),
+            Action::RecPickFolder => {
+                let tx = self.media_tx.clone();
+                std::thread::spawn(move || {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        let _ = tx.send(MediaMsg::RecFolder(p.display().to_string()));
+                    }
+                });
+            }
+            Action::RecOpenFolder(file) => {
+                let mut c = std::process::Command::new("explorer.exe");
+                match file {
+                    Some(f) => c.arg(format!("/select,{}", f.display())),
+                    None => c.arg(self.rec_folder()),
+                };
+                let _ = c.spawn();
+            }
             Action::KeepAwake => {
                 output::keep_awake(self.p.output.keep_awake);
                 self.dirty = true;
@@ -743,6 +897,11 @@ impl App {
                 MediaMsg::Item(it) => self.media.push(it),
                 MediaMsg::Error(e) | MediaMsg::Info(e) => self.flash_msg(e),
                 MediaMsg::FlxImport(s) => self.import_flx(&s),
+                MediaMsg::RecFolder(f) => {
+                    self.p.rec.folder = f;
+                    self.partials = recorder::find_partials(&self.rec_folder());
+                    self.dirty = true;
+                }
             }
         }
 
@@ -866,14 +1025,45 @@ impl App {
         let (rw, rh) = {
             let Some(g) = self.gpu.as_ref() else { return };
             let s = g.out.window.inner_size();
-            if s.width > 0 && s.height > 0 { self.render_size(s.width, s.height) } else { g.renderer.size() }
+            if let Some(r) = &self.rec {
+                // gravando: renderiza na resolução da gravação (funciona sem projetor;
+                // a janela de saída mostra o mesmo quadro escalado)
+                (r.opts.w, r.opts.h)
+            } else if s.width > 0 && s.height > 0 {
+                self.render_size(s.width, s.height)
+            } else {
+                g.renderer.size()
+            }
         };
+        // picture-in-picture da webcam, só na gravação
+        if self.rec.is_some() && self.p.rec.pip {
+            if let Some(g) = self.gpu.as_mut() {
+                if let Some(f) = self.media.cam_frame() {
+                    g.renderer.rec_set_pip(f.w, f.h, f.rgba);
+                } else if let Some(s) = self.pip_stream.as_mut() {
+                    if s.latest() {
+                        g.renderer.rec_set_pip(s.w, s.h, &s.cur);
+                    }
+                }
+            }
+        }
         let t_cpu = Instant::now();
         let g = self.gpu.as_mut().unwrap();
         g.renderer.resize(rw, rh);
         let device = g.renderer.device().clone();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("quadro") });
         g.renderer.render(&mut enc, &frame);
+        if let Some(r) = self.rec.as_mut() {
+            if let Some(idx) = r.want_frame() {
+                let pip = (self.p.rec.pip).then(|| {
+                    let (w, h) = (r.opts.w as f32, r.opts.h as f32);
+                    let pw = (w * 0.25).round();
+                    let m = (w * 0.02).round();
+                    pulso_render::PipRect { x: w - pw - m, y: m, w: pw, h: (pw * 9.0 / 16.0).round().min(h) }
+                });
+                g.renderer.rec_capture(&mut enc, idx, pip);
+            }
+        }
         let t_acq = Instant::now();
         let st = g.out.acquire(&device);
         self.prof[1] += t_acq.elapsed().as_secs_f32() * 1000.0;
@@ -886,6 +1076,11 @@ impl App {
         if let Some(st) = st {
             g.out.window.pre_present_notify();
             st.present();
+        }
+        // gravação: pede a leitura do que foi copiado e entrega o que já chegou
+        g.renderer.rec_after_submit();
+        if let Some(r) = self.rec.as_mut() {
+            g.renderer.rec_poll(&mut self.rec_scratch, |i, d| r.submit(i, d));
         }
         self.prof[2] += t_sub.elapsed().as_secs_f32() * 1000.0;
         let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
@@ -936,6 +1131,7 @@ impl App {
         if self.msg_until < Instant::now() {
             self.msg.clear();
         }
+        let rec_folder = self.rec_folder().display().to_string();
         let Some(g) = self.gpu.as_mut() else { return };
         let device = g.renderer.device().clone();
         // preview acompanha o formato da saída
@@ -969,6 +1165,28 @@ impl App {
                 current: self.media.cur == Some(i),
             })
             .collect();
+        // resumo da gravação (tamanho dos arquivos lido 1× por segundo)
+        if let Some(r) = &self.rec {
+            if self.rec_size.1.elapsed() >= Duration::from_secs(1) {
+                self.rec_size = (r.size(), Instant::now());
+            }
+        }
+        let (cpu, gpu) = self.sys.lock().map(|s| *s).unwrap_or_default();
+        let rec_ui = ui::RecUi {
+            active: self.rec.is_some(),
+            elapsed: self.rec.as_ref().map(|r| r.elapsed().as_secs_f32()).unwrap_or(0.0),
+            bytes: if self.rec.is_some() { self.rec_size.0 } else { 0 },
+            written: self.rec.as_ref().map(|r| r.stats.written.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0),
+            duplicated: self.rec.as_ref().map(|r| r.stats.duplicated.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0),
+            dropped: self.rec.as_ref().map(|r| r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0) + g.renderer.rec_dropped(),
+            encoder: self.rec.as_ref().map(|r| r.encoder).unwrap_or(""),
+            size: self.rec.as_ref().map(|r| (r.opts.w, r.opts.h, r.opts.fps)),
+            cpu,
+            gpu,
+            finish: if self.rec_started_ui || !self.partials.is_empty() { self.rec_finish.lock().ok().map(|f| f.clone()) } else { None },
+            partials: self.partials.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect(),
+            folder: rec_folder,
+        };
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
         let mut u = UiCtx {
             p: &mut self.p,
@@ -981,6 +1199,7 @@ impl App {
             preview_aspect: aspect,
             stats: self.stats,
             media: media_rows,
+            rec: rec_ui,
             media_error: self.media.error.as_deref(),
             cameras: &self.cameras,
             ffmpeg_ok: self.ffmpeg_ok,
@@ -1083,6 +1302,18 @@ impl ApplicationHandler for App {
             // só a janela do painel fecha o Pulso
             WindowEvent::CloseRequested if is_ctrl => {
                 self.p.save();
+                // gravando: fecha o vídeo e gera o MP4 antes de sair (até 3 min)
+                if self.rec.is_some() {
+                    self.rec_toggle();
+                    let t0 = Instant::now();
+                    while t0.elapsed() < Duration::from_secs(180) {
+                        if !matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(_))) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                self.sys_on.store(false, std::sync::atomic::Ordering::Relaxed);
                 output::keep_awake(false);
                 el.exit();
             }
@@ -1107,6 +1338,25 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.check_monitors(el);
+        if let Some((secs, started)) = self.auto_rec {
+            if self.gpu.is_some() {
+                if !started {
+                    self.rec_toggle();
+                    self.auto_rec = Some((secs, true));
+                } else if self.rec.as_ref().is_some_and(|r| r.elapsed().as_secs_f32() >= secs) {
+                    self.rec_toggle();
+                } else if self.rec.is_none() {
+                    let f = self.rec_finish.lock().map(|f| f.clone());
+                    if !matches!(f, Ok(recorder::Finish::Working(_))) {
+                        log::info!("--gravar terminou: {f:?}");
+                        self.sys_on.store(false, std::sync::atomic::Ordering::Relaxed);
+                        output::keep_awake(false);
+                        el.exit();
+                        return;
+                    }
+                }
+            }
+        }
         let Some(g) = self.gpu.as_ref() else { return };
         let s = g.out.window.inner_size();
         if s.width == 0 || s.height == 0 {

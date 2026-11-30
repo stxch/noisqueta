@@ -24,6 +24,135 @@ pub struct Stats {
     pub render_h: u32,
 }
 
+/// Estado da gravação mostrado no painel.
+pub struct RecUi {
+    pub active: bool,
+    pub elapsed: f32,
+    pub bytes: u64,
+    pub written: u64,
+    pub duplicated: u64,
+    pub dropped: u64,
+    pub encoder: &'static str,
+    pub size: Option<(u32, u32, u32)>,
+    pub cpu: Option<f32>,
+    pub gpu: Option<(f32, f32)>,
+    pub finish: Option<crate::recorder::Finish>,
+    pub partials: Vec<String>,
+    pub folder: String,
+}
+
+fn rec_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    let r = &u.rec;
+    let red = Color32::from_rgb(0xff, 0x33, 0x44);
+    ui.horizontal(|ui| {
+        let (txt, fill) = if r.active { ("■ PARAR", red) } else { ("● REC", Color32::from_rgb(0x55, 0x10, 0x18)) };
+        let b = egui::Button::new(RichText::new(txt).strong().size(16.0).color(Color32::WHITE)).fill(fill).min_size(egui::vec2(110.0, 36.0));
+        if ui.add_enabled(u.ffmpeg_ok, b).on_disabled_hover_text("precisa do ffmpeg").clicked() {
+            u.actions.push(Action::RecToggle);
+        }
+        if r.active {
+            let s = r.elapsed as u64;
+            ui.label(RichText::new(format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)).monospace().size(18.0).color(red));
+            ui.label(RichText::new(format!("{:.2} GB", r.bytes as f64 / 1e9)).monospace());
+        }
+    });
+    if r.active {
+        if let Some((w, h, fps)) = r.size {
+            ui.label(RichText::new(format!("{w}×{h} {fps} fps · {} · {} quadros", r.encoder, r.written)).small().color(DIM));
+        }
+        let mut line = String::new();
+        if let Some(c) = r.cpu {
+            line += &format!("CPU {c:.0}%");
+        }
+        if let Some((g, e)) = r.gpu {
+            line += &format!("{}GPU {g:.0}% · encoder {e:.0}%", if line.is_empty() { "" } else { " · " });
+        }
+        if !line.is_empty() {
+            ui.label(RichText::new(line).small().monospace());
+        }
+        if r.dropped + r.duplicated > 0 {
+            ui.label(
+                RichText::new(format!("{} quadros repetidos para manter o tempo ({} descartados pela gravação)", r.duplicated, r.dropped))
+                    .small()
+                    .color(Color32::from_rgb(0xff, 0xd6, 0xa0)),
+            );
+        }
+    }
+    match &r.finish {
+        Some(crate::recorder::Finish::Working(m)) if !r.active && !m.is_empty() => {
+            ui.label(RichText::new(format!("⏳ {m}")).small().color(CM));
+        }
+        Some(crate::recorder::Finish::Done(p)) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("✔ {}", p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())).small().color(CH));
+                if ui.small_button("Mostrar na pasta").clicked() {
+                    u.actions.push(Action::RecOpenFolder(Some(p.clone())));
+                }
+            });
+        }
+        Some(crate::recorder::Finish::Failed(e)) => {
+            ui.label(RichText::new(format!("Gravação: {e}")).small().color(Color32::from_rgb(0xff, 0x5a, 0x8a)));
+        }
+        _ => {}
+    }
+    for (i, name) in r.partials.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Gravação interrompida: {name}")).small().color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
+            if ui.small_button("Recuperar").clicked() {
+                u.actions.push(Action::RecRecover(i));
+            }
+        });
+    }
+    if !r.active {
+        egui::CollapsingHeader::new(RichText::new("Opções de gravação").small()).id_salt("recopts").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (h, n) in [(720, "720p"), (1080, "1080p"), (2160, "4K")] {
+                    if ui.selectable_label(u.p.rec.height == h, n).clicked() {
+                        u.p.rec.height = h;
+                        u.changed = true;
+                    }
+                }
+                ui.separator();
+                for f in [60, 30] {
+                    if ui.selectable_label(u.p.rec.fps == f, format!("{f} fps")).clicked() {
+                        u.p.rec.fps = f;
+                        u.changed = true;
+                    }
+                }
+                ui.separator();
+                for (c, n) in [("h264", "H.264"), ("hevc", "HEVC")] {
+                    if ui.selectable_label(u.p.rec.codec == c, n).clicked() {
+                        u.p.rec.codec = c.into();
+                        u.changed = true;
+                    }
+                }
+            });
+            if u.p.rec.height == 2160 {
+                ui.label(RichText::new("4K renderiza o visual em 4K durante a gravação: os temas mais pesados ficam no limite dos 60 fps nesta GPU.").small().color(Color32::from_rgb(0xff, 0xd6, 0xa0)));
+            }
+            if ui.checkbox(&mut u.p.rec.pip, "Webcam em picture-in-picture (só no vídeo gravado)").changed() {
+                u.changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Sincronia do áudio");
+                if ui.add(egui::Slider::new(&mut u.p.rec.sync_ms, -200.0..=200.0).suffix(" ms")).on_hover_text("Positivo atrasa o áudio em relação à imagem no MP4 final.").changed() {
+                    u.changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&r.folder).small().color(DIM));
+                if ui.small_button("Mudar pasta").clicked() {
+                    u.actions.push(Action::RecPickFolder);
+                }
+                if ui.small_button("Abrir").clicked() {
+                    u.actions.push(Action::RecOpenFolder(None));
+                }
+            });
+            ui.label(RichText::new("Grava o visual sem a interface e o áudio da fonte escolhida (o master). Funciona mesmo sem projetor. Durante a gravação o visual é renderizado na resolução escolhida.").small().color(DIM));
+        });
+    }
+}
+
 /// Uma mídia na lista do painel.
 pub struct MediaRow {
     pub name: String,
@@ -54,6 +183,11 @@ pub enum Action {
     SetMonitor(String),
     ToggleFullscreen,
     KeepAwake,
+    RecToggle,
+    RecRecover(usize),
+    RecPickFolder,
+    /// Abrir a pasta das gravações (com o arquivo selecionado, se houver).
+    RecOpenFolder(Option<std::path::PathBuf>),
     QualityChanged,
 }
 
@@ -68,6 +202,7 @@ pub struct UiCtx<'a> {
     pub preview_aspect: f32,
     pub stats: Stats,
     pub media: Vec<MediaRow>,
+    pub rec: RecUi,
     pub media_error: Option<&'a str>,
     pub cameras: &'a [String],
     pub ffmpeg_ok: bool,
@@ -180,6 +315,8 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
     ui.add_space(6.0);
     ui.heading(RichText::new("Pulso").size(24.0).strong());
     ui.label(RichText::new("Grave, médio, agudo e caixa comandando cor, forma e movimento.").color(DIM));
+    ui.add_space(4.0);
+    rec_section(ui, u);
 
     // ---------- tema ----------
     ui.separator();

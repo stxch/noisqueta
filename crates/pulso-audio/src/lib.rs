@@ -85,6 +85,7 @@ pub struct AudioEngine {
     signals: triple_buffer::Output<Signals>,
     sens: Arc<[AtomicU32; 3]>,
     status: Arc<Mutex<AudioStatus>>,
+    tap: TapShared,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -95,11 +96,13 @@ impl AudioEngine {
         let sens = Arc::new([AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())]);
         let status = Arc::new(Mutex::new(AudioStatus::default()));
         let (s2, st2) = (sens.clone(), status.clone());
+        let tap = TapShared::default();
+        let tap2 = tap.clone();
         let thread = std::thread::Builder::new()
             .name("pulso-audio".into())
-            .spawn(move || worker(rx, input, s2, st2, source))
+            .spawn(move || worker(rx, input, s2, st2, source, tap2))
             .expect("thread de áudio");
-        Self { tx, signals: output, sens, status, thread: Some(thread) }
+        Self { tx, signals: output, sens, status, tap, thread: Some(thread) }
     }
 
     pub fn set_source(&self, s: Source) {
@@ -118,6 +121,11 @@ impl AudioEngine {
         *self.signals.read()
     }
 
+    /// Cópia estéreo do áudio para a gravação.
+    pub fn tap(&self) -> TapShared {
+        self.tap.clone()
+    }
+
     pub fn status(&self) -> AudioStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -129,6 +137,44 @@ impl Drop for AudioEngine {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// Cópia estéreo do áudio capturado, para a gravação do set.
+#[derive(Clone)]
+pub struct TapShared {
+    /// Ponta de leitura da fila e taxa de amostragem do dispositivo atual.
+    slot: Arc<Mutex<Option<(rtrb::Consumer<f32>, u32)>>>,
+    /// O callback só copia enquanto está ligado.
+    on: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for TapShared {
+    fn default() -> Self {
+        Self { slot: Arc::new(Mutex::new(None)), on: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+    }
+}
+
+impl TapShared {
+    pub fn set_on(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Copia o que chegou (estéreo intercalado) para `out`. Devolve a taxa de
+    /// amostragem, ou `None` se não há dispositivo (demonstração).
+    pub fn read(&self, out: &mut Vec<f32>) -> Option<u32> {
+        let mut g = self.slot.lock().ok()?;
+        let (cons, sr) = g.as_mut()?;
+        let n = cons.slots();
+        if n > 0 {
+            if let Ok(rc) = cons.read_chunk(n) {
+                let (a, b) = rc.as_slices();
+                out.extend_from_slice(a);
+                out.extend_from_slice(b);
+                rc.commit_all();
+            }
+        }
+        Some(*sr)
     }
 }
 
@@ -149,7 +195,7 @@ fn find_device(kind: DeviceKind, name: &str) -> Result<cpal::Device> {
         .ok_or_else(|| anyhow!("dispositivo não encontrado: {name}"))
 }
 
-fn open(kind: DeviceKind, name: &str) -> Result<(Live, u16)> {
+fn open(kind: DeviceKind, name: &str, tap: &TapShared) -> Result<(Live, u16)> {
     let dev = find_device(kind, name)?;
     // no loopback o formato é o do mix da saída
     let cfg = match kind {
@@ -160,6 +206,13 @@ fn open(kind: DeviceKind, name: &str) -> Result<(Live, u16)> {
     let sr = cfg.sample_rate().0;
     let ch = cfg.channels() as usize;
     let (mut prod, cons) = rtrb::RingBuffer::<f32>::new(sr as usize); // 1 s de folga
+    // cópia estéreo para a gravação (2 s de folga), só enquanto `tap.on`; a
+    // ponta de leitura fica no slot compartilhado, trocada a cada dispositivo novo
+    let (mut tprod, tcons) = rtrb::RingBuffer::<f32>::new(sr as usize * 4);
+    if let Ok(mut s) = tap.slot.lock() {
+        *s = Some((tcons, sr));
+    }
+    let tap_on = tap.on.clone();
     let failed = Arc::new(Mutex::new(None));
     let f2 = failed.clone();
     let err = move |e: cpal::StreamError| {
@@ -175,12 +228,19 @@ fn open(kind: DeviceKind, name: &str) -> Result<(Live, u16)> {
                 &sc,
                 move |data: &[$t], _: &cpal::InputCallbackInfo| {
                     let k = 1.0 / ch as f32;
+                    let rec = tap_on.load(Ordering::Relaxed);
                     for fr in data.chunks_exact(ch) {
                         let mut s = 0.0f32;
                         for &x in fr {
                             s += $conv(x);
                         }
                         let _ = prod.push(s * k); // fila cheia = descarta (análise travada)
+                        if rec {
+                            let l = $conv(fr[0]);
+                            let r = if ch > 1 { $conv(fr[1]) } else { l };
+                            let _ = tprod.push(l);
+                            let _ = tprod.push(r);
+                        }
                     }
                 },
                 err,
@@ -212,6 +272,7 @@ fn worker(
     sens: Arc<[AtomicU32; 3]>,
     status: Arc<Mutex<AudioStatus>>,
     first: Source,
+    tap: TapShared,
 ) {
     let mut source = first;
     let mut live: Option<Live> = None;
@@ -244,6 +305,10 @@ fn worker(
             reopen = false;
             retry_at = None;
             live = None;
+            // sem dispositivo, a gravação passa a escrever silêncio
+            if let Ok(mut s) = tap.slot.lock() {
+                *s = None;
+            }
             match &source {
                 Source::Demo => {
                     set_status(&status, |s| {
@@ -251,7 +316,7 @@ fn worker(
                     });
                     demo_last = Instant::now();
                 }
-                Source::Device { kind, name } => match open(*kind, name) {
+                Source::Device { kind, name } => match open(*kind, name, &tap) {
                     Ok((l, ch)) => {
                         if (l.sr as f32 - spec.sample_rate).abs() > 0.5 {
                             spec = Spectrum::new(l.sr as f32);

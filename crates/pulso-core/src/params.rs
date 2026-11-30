@@ -102,6 +102,29 @@ impl Default for LinkConfig {
     }
 }
 
+/// Gravação do set (não existe no web).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecConfig {
+    /// Altura: 720, 1080 ou 2160 (largura em 16:9).
+    pub height: u32,
+    pub fps: u32,
+    /// "h264" ou "hevc".
+    pub codec: String,
+    /// Pasta (vazio = Vídeos\Pulso).
+    pub folder: String,
+    /// Webcam em picture-in-picture só na gravação.
+    pub pip: bool,
+    /// Atraso do áudio no MP4 final (ms).
+    pub sync_ms: f32,
+}
+
+impl Default for RecConfig {
+    fn default() -> Self {
+        Self { height: 1080, fps: 60, codec: "h264".into(), folder: String::new(), pip: false, sync_ms: 0.0 }
+    }
+}
+
 /// Detecção de drop por áudio (não existe no web).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -161,6 +184,7 @@ pub struct Params {
     pub drop_fx: DropConfig,
     /// Última webcam usada (nome do DirectShow).
     pub camera: Option<String>,
+    pub rec: RecConfig,
 }
 
 impl Default for Params {
@@ -189,6 +213,7 @@ impl Default for Params {
             link: LinkConfig::default(),
             drop_fx: DropConfig::default(),
             camera: None,
+            rec: RecConfig::default(),
         }
     }
 }

@@ -8,10 +8,12 @@
 //! Tudo em `Rgba8Unorm` sem sRGB, como o WebGL: o rastro depende dessa
 //! quantização de 8 bits e os valores vão crus para a tela.
 
+pub mod rec;
 pub mod uniforms;
 
 use pulso_core::ThemeId;
 use std::collections::HashMap;
+pub use rec::PipRect;
 pub use uniforms::{OutUniforms, ThemeUniforms, TrUniforms};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -180,6 +182,7 @@ pub struct Renderer {
     has_media: bool,
     g: Groups,
     cur: usize,
+    rec: Option<rec::Rec>,
 }
 
 impl Renderer {
@@ -284,6 +287,7 @@ impl Renderer {
             has_media: false,
             g,
             cur: 0,
+            rec: None,
         };
         r.clear_feedback();
         Ok(r)
@@ -531,6 +535,65 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 
+    /// Captura NV12 na GPU: branco -> Y 235, preto -> Y 16, cinza neutro -> UV 128,
+    /// picture-in-picture no canto pedido. Precisa de GPU (roda no notebook).
+    #[test]
+    fn captura_nv12_na_gpu() {
+        let Ok((device, queue, _)) = headless_device() else {
+            eprintln!("sem GPU: pulando");
+            return;
+        };
+        let (w, h) = (256u32, 128u32);
+        let mut r = Renderer::new(device, queue, w, h).unwrap();
+        // mídia metade branca (esquerda), metade preta; passe final neutro com
+        // vinheta desligada não existe, então medimos no centro de cada metade
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if x < w / 2 { 255 } else { 0 };
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        r.set_media_rgba(w, h, &img);
+        r.rec_begin(w, h);
+        let pip = vec![255u8; 16 * 16 * 4];
+        r.rec_set_pip(16, 16, &pip);
+        // tema Psicodélico com cores neutras repassa a mídia quase igual; o que
+        // importa aqui é a conversão, então comparamos com o RGB do quadro final
+        let f = Frame { theme: ThemeId::Psy, tu: ThemeUniforms { mix: 0.0, ..Default::default() }, ou: OutUniforms::default(), tr: None };
+        let mut enc = r.device().create_command_encoder(&Default::default());
+        r.render(&mut enc, &f);
+        assert!(r.rec_capture(&mut enc, 7, Some(PipRect { x: 224.0, y: 0.0, w: 32.0, h: 32.0 })));
+        r.queue().submit([enc.finish()]);
+        r.rec_after_submit();
+        let rgb = r.read_final().unwrap();
+        let _ = r.device().poll(wgpu::PollType::wait_indefinitely());
+        let mut got = None;
+        let mut out = Vec::new();
+        r.rec_poll(&mut out, |i, d| got = Some((i, d.to_vec())));
+        let (idx, nv12) = got.expect("quadro não chegou");
+        assert_eq!(idx, 7);
+        assert_eq!(nv12.len(), (w * h * 3 / 2) as usize);
+        let px = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [rgb[i] as f32, rgb[i + 1] as f32, rgb[i + 2] as f32]
+        };
+        let ymat = |c: [f32; 3]| 16.0 + (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) * 219.0 / 255.0;
+        for (x, y) in [(40u32, 64u32), (180, 100)] {
+            let want = ymat(px(x, y));
+            let got = nv12[(y * w + x) as usize] as f32;
+            assert!((want - got).abs() <= 2.0, "Y em ({x},{y}): esperado {want:.0}, veio {got}");
+        }
+        // PiP branco no canto superior direito (linha 0 = topo no NV12 do ffmpeg)
+        let y_pip = nv12[(4 * w + 240) as usize];
+        assert!(y_pip >= 233, "picture-in-picture: Y {y_pip}");
+        // UV de um pixel cinza/branco é neutro
+        let uv0 = (w * h) as usize;
+        let (u, v) = (nv12[uv0 + 2 * 10], nv12[uv0 + 2 * 10 + 1]);
+        assert!((u as i32 - 128).abs() <= 3 && (v as i32 - 128).abs() <= 3, "UV {u},{v}");
+    }
+
     #[test]
     fn shaders_validos() {
         for t in pulso_core::ORDER {
@@ -541,5 +604,6 @@ mod tests {
         validate(&out_module_source(), "out");
         validate(blit_module_source(), "blit");
         validate(&transition_module_source(), "transition");
+        validate(include_str!("shaders/nv12.wgsl"), "nv12");
     }
 }
