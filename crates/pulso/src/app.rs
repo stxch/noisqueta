@@ -290,6 +290,9 @@ pub struct App {
     frame_dt: f32,
     /// Última checagem de espaço em disco durante a gravação.
     disk_check: Instant,
+    /// Performance Guard (T9) e quadros descartados na janela anterior.
+    guard: crate::guard::Guard,
+    guard_dropped: u64,
     /// Resolução interna dinâmica (T7).
     dynres: crate::dynres::DynRes,
     /// Cópia pequena do visual para o preview no celular.
@@ -429,6 +432,8 @@ impl App {
             quit: false,
             frame_dt: 1.0 / 60.0,
             disk_check: Instant::now(),
+            guard: Default::default(),
+            guard_dropped: 0,
             dynres: crate::dynres::DynRes::new(Instant::now()),
             grab: None,
             cam_luma: 0.4,
@@ -750,6 +755,8 @@ impl App {
 
     /// `setTheme` do web: transição (ou espera o kick); `instant` = corte seco.
     fn set_theme(&mut self, t: ThemeId, instant: bool) {
+        // emergência: troca de tema em corte seco (sem dois temas na tela)
+        let instant = instant || self.guard.level >= 3;
         self.tr.request(&mut self.p, t, instant, self.sig.bpm);
         self.dirty = true;
     }
@@ -1925,7 +1932,7 @@ impl App {
         vs.beat = (vs.beat * gp.kick * half).min(1.5);
         vs.sn = (vs.sn * gp.snare).min(1.5);
         // vídeo integrado (perfis Economy/Balanced): transição com o tema antigo congelado
-        let cheap_tr = matches!(self.p.perf.as_str(), "economy" | "balanced");
+        let cheap_tr = matches!(self.p.perf.as_str(), "economy" | "balanced") || self.guard.level >= 2;
         // crossfader misturando dois temas, ou uma transição em andamento
         let tr = if self.xf.active {
             Some(TrFrame {
@@ -1985,6 +1992,9 @@ impl App {
                 ou.rot2 = 0.0;
             }
         }
+        if self.guard.level >= 2 {
+            tu.kal = 0.0;
+        }
         tu.zoom *= gp.intensity;
         tu.warp *= gp.intensity;
         tu.trail = (tu.trail + gp.trail).min(0.95);
@@ -2012,7 +2022,8 @@ impl App {
             // exposição automática: puxa a imagem para ~0,42 de luz média, devagar
             let want = if self.p.look.cam_expo { (0.42 / self.cam_luma.max(0.04)).clamp(0.8, 2.4) } else { 1.0 };
             self.expo += (want - self.expo) * 0.05;
-            tu.lens = [k, a, self.p.cams.motion, self.expo];
+            let motion = if self.guard.level >= 2 { 0.0 } else { self.p.cams.motion };
+            tu.lens = [k, a, motion, self.expo];
         }
         let frame = Frame { theme, tu, ou, tr, safety };
 
@@ -2078,7 +2089,7 @@ impl App {
             g.renderer.blit(&mut enc, &view, g.out.config.format);
         }
         // preview no celular: só copia enquanto a página /ver estiver aberta
-        let want_view = self.rig.phones.as_ref().is_some_and(|p| p.preview_wanted());
+        let want_view = self.guard.level == 0 && self.rig.phones.as_ref().is_some_and(|p| p.preview_wanted());
         if want_view {
             let gr = self.grab.get_or_insert_with(|| crate::grab::Grab::new(g.renderer.device()));
             gr.capture(&mut g.renderer, &mut enc);
@@ -2124,8 +2135,8 @@ impl App {
         let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
         self.tele.add("cpu_quadro", ms);
         self.tele.add("intervalo", dt * 1000.0);
-        if let Some(r) = &self.rec {
-            let d = r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed) + g.renderer.rec_dropped();
+        let rec_drop_total = self.rec.as_ref().map(|r| r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed) + g.renderer.rec_dropped());
+        if let Some(d) = rec_drop_total {
             self.tele.set("rec_descartados_total", d as f64);
         }
         if self.rec.is_some() && self.disk_check.elapsed() >= Duration::from_secs(10) {
@@ -2143,7 +2154,38 @@ impl App {
             }
         }
         let scen = self.bench.as_ref().map(|b| b.1.clone()).unwrap_or_else(|| "ao_vivo".into());
-        self.tele.tick(&scen);
+        if let Some(ip95) = self.tele.tick(&scen) {
+            let (dropped, expected) = match &self.rec {
+                Some(r) => {
+                    let d = rec_drop_total.unwrap_or(0);
+                    let delta = d.saturating_sub(self.guard_dropped);
+                    self.guard_dropped = d;
+                    (delta, r.opts.fps as u64 * 5)
+                }
+                None => {
+                    self.guard_dropped = 0;
+                    (0, 0)
+                }
+            };
+            let w = crate::guard::Window {
+                interval_p95: ip95,
+                budget: budget_ms,
+                rec_dropped: dropped,
+                rec_expected: expected,
+                res_at_floor: !self.p.dyn_res || self.dynres.scale() <= crate::dynres::STEPS[crate::dynres::STEPS.len() - 1],
+            };
+            if self.guard.feed(Instant::now(), w) {
+                log::warn!("Performance Guard: {} (intervalo p95 {ip95:.1} ms, orçamento {budget_ms:.1} ms, gravação perdeu {dropped}/{expected})", self.guard.label());
+                if expected > 0 && dropped * 5 > expected {
+                    // a própria gravação não cabe: só um perfil menor resolve (o arquivo não muda sozinho)
+                    self.msg = format!("A gravação {}p{} está perdendo {}% dos quadros neste computador. Para a próxima, use o perfil Economy (720p30) ou Balanced.", self.p.rec.height, self.p.rec.fps, dropped * 100 / expected);
+                    self.msg_until = Instant::now() + Duration::from_secs(10);
+                } else if self.guard.level > 0 {
+                    self.msg = format!("Computador no limite: modo {} (corta o que é secundário; a gravação vem primeiro).", self.guard.label());
+                    self.msg_until = Instant::now() + Duration::from_secs(6);
+                }
+            }
+        }
 
         // estatísticas a cada meio segundo
         self.acc.0 += 1;
@@ -2171,7 +2213,11 @@ impl App {
         self.prof[3] += 1.0;
 
         // painel a ~30 fps
-        let ctrl_dt = if self.ctrl_focused { 33 } else { 125 };
+        let ctrl_dt = match self.guard.level {
+            0 => if self.ctrl_focused { 33 } else { 125 },
+            1 | 2 => if self.ctrl_focused { 100 } else { 200 },
+            _ => 200,
+        };
         if self.last_ctrl.elapsed() >= Duration::from_millis(ctrl_dt) {
             self.last_ctrl = Instant::now();
             let t_ui = Instant::now();
@@ -2487,7 +2533,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         // --bench: só fecha depois que a gravação (se houver) terminou de gerar o MP4
-        let finishing = matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(_)));
+        // (Working com texto vazio é o estado inicial, sem gravação nenhuma)
+        let finishing = matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(s)) if !s.is_empty());
         if self.bench.as_ref().is_some_and(|b| Instant::now() >= b.0) && self.rec.is_none() && self.auto_rec.is_none() && !finishing {
             log::info!("bench terminou: {:?}", self.tele.csv_path);
             self.bench = None;

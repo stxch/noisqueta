@@ -63,10 +63,12 @@ impl Telemetry {
     }
 
     /// A cada 5 s: resume, registra e limpa. `scenario` vai no CSV.
-    pub fn tick(&mut self, scenario: &str) {
+    /// Devolve o p95 do intervalo entre quadros da janela que fechou.
+    pub fn tick(&mut self, scenario: &str) -> Option<f32> {
         if self.since.elapsed() < Duration::from_secs(5) {
-            return;
+            return None;
         }
+        let mut interval_p95 = None;
         self.since = Instant::now();
         let t = self.t0.elapsed().as_secs_f32();
         let mut line = String::new();
@@ -77,6 +79,9 @@ impl Telemetry {
             let n = v.len();
             let worst = v.iter().copied().fold(0.0f32, f32::max);
             let (p50, p95, p99) = (pct(v, 0.5), pct(v, 0.95), pct(v, 0.99));
+            if *stage == "intervalo" {
+                interval_p95 = Some(p95);
+            }
             if stage.starts_with("gpu_") || *stage == "cpu_quadro" || *stage == "intervalo" {
                 line.push_str(&format!("{} {:.2}/{:.2}/{:.2} · ", stage, p50, p95, p99));
             }
@@ -96,5 +101,6 @@ impl Telemetry {
         if let Some(f) = self.csv.as_mut() {
             let _ = f.flush();
         }
+        interval_p95
     }
 }
