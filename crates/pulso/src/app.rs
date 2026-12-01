@@ -2174,15 +2174,40 @@ impl App {
             if map_on {
                 let size = (g.out.config.width, g.out.config.height);
                 let mapper = self.mapper.get_or_insert_with(|| pulso_render::mapping::Mapper::new(&g.renderer, size.0, size.1, g.out.config.format));
-                let surf: Vec<pulso_render::mapping::SurfaceGpu> = self
+                use pulso_render::mapping::{Source, SurfaceGpu};
+                // Guard em proteção ou mais: câmeras extras viram o visual final (sem envio extra)
+                let cams_ok = self.guard.level < 2;
+                let mut used: Vec<String> = Vec::new();
+                let surf: Vec<SurfaceGpu> = self
                     .p
                     .room
                     .surfaces
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| !s.off)
-                    .map(|(i, s)| pulso_render::mapping::SurfaceGpu { quad: s.quad, opacity: s.opacity, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i) })
+                    .map(|(i, s)| {
+                        let source = match s.source.as_str() {
+                            "tema" => Source::Theme,
+                            "cor" => Source::Color(s.color),
+                            "teste" => Source::Test,
+                            c if c.starts_with("camera:") && cams_ok => {
+                                let name = &c["camera:".len()..];
+                                // a câmera já decodificada pelo app sobe para a placa uma vez por quadro novo
+                                match self.rig.cams.iter().find(|x| x.label == name && x.alive() && !x.buf.is_empty()) {
+                                    Some(cam) => {
+                                        mapper.set_camera(&g.renderer, name, cam.w, cam.h, cam.nv12, cam.frames, &cam.buf);
+                                        used.push(name.to_string());
+                                        Source::Camera(name.to_string())
+                                    }
+                                    None => Source::Final,
+                                }
+                            }
+                            _ => Source::Final,
+                        };
+                        SurfaceGpu { quad: s.quad, opacity: s.opacity, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i), source, crop: s.crop }
+                    })
                     .collect();
+                mapper.keep_cameras(&used);
                 mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode);
                 g.renderer.gpu_mark(&mut enc, "mapping");
             } else {

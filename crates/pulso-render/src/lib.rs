@@ -601,6 +601,12 @@ impl Renderer {
         self.read_texture(&self.final_.tex)
     }
 
+    /// Quadro sem logo nem limitador (o passe final já aplicado), na mesma
+    /// orientação da saída. Fonte "tema" do mapping, que tem limitador próprio.
+    pub fn theme_view(&self) -> &wgpu::TextureView {
+        &self.pre.view
+    }
+
     /// Lê uma textura RGBA8 (com COPY_SRC) para a CPU. Bloqueia.
     pub fn read_texture(&self, tex: &wgpu::Texture) -> anyhow::Result<Vec<u8>> {
         let (w, h) = (tex.width(), tex.height());

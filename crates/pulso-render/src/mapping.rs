@@ -10,8 +10,22 @@
 
 use crate::{safety, Renderer, SafetyFrame, FORMAT};
 
+/// De onde vem a imagem de uma superfície.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// O quadro final (o mesmo que vai para a gravação).
+    Final,
+    /// O visual sem logo e sem o limitador da tela (o mapping tem o seu).
+    Theme,
+    /// Uma câmera pelo nome (o app sobe o quadro com `set_camera`).
+    Camera(String),
+    Color([f32; 3]),
+    /// Grade de calibração.
+    Test,
+}
+
 /// Uma superfície pronta para a GPU.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SurfaceGpu {
     /// Cantos (sup-esq, sup-dir, inf-dir, inf-esq) em 0..1 da saída, origem no topo.
     pub quad: [[f32; 2]; 4],
@@ -20,6 +34,9 @@ pub struct SurfaceGpu {
     /// Modo edição: grade, contorno e cantos; `selected` destaca.
     pub edit: bool,
     pub selected: bool,
+    pub source: Source,
+    /// Recorte da fonte (x, y, largura, altura em 0..1).
+    pub crop: [f32; 4],
 }
 
 const STRIDE: u64 = 256;
@@ -29,12 +46,28 @@ struct S {
   c01: vec4f,       // canto 0 (xy), canto 1 (zw), em 0..1 da saída
   c23: vec4f,       // canto 2, canto 3
   h0: vec4f, h1: vec4f, h2: vec4f,   // homografia inversa (saída -> 0..1 da superfície)
-  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara)
-  ed: vec4f,        // edição, selecionada, -, -
+  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12)
+  ed: vec4f,        // edição, selecionada, tamanho da imagem NV12 (w, h)
+  crop: vec4f,      // recorte da fonte: x, y, largura, altura
+  col: vec4f,       // cor da fonte "cor"
 };
 @group(0) @binding(0) var<uniform> s: S;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
+
+// câmera em NV12 (R8: Y em cima, UV intercalado embaixo), BT.601 faixa limitada
+fn nv12(uv: vec2f) -> vec3f {
+  let w = i32(s.ed.z);
+  let h = i32(s.ed.w);
+  let pp = clamp(uv, vec2f(0.0), vec2f(0.9999)) * vec2f(f32(w), f32(h));
+  let ip = vec2i(pp);
+  let y = textureLoad(src, ip, 0).r;
+  let c = vec2i(ip.x / 2 * 2, h + ip.y / 2);
+  let cb = textureLoad(src, c, 0).r - 0.5;
+  let cr = textureLoad(src, c + vec2i(1, 0), 0).r - 0.5;
+  let yl = (y - 0.0627) * 1.164;
+  return clamp(vec3f(yl + 1.596 * cr, yl - 0.392 * cb - 0.813 * cr, yl + 2.017 * cb), vec3f(0.0), vec3f(1.0));
+}
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -51,8 +84,24 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let p = vec3f(pos.xy / s.misc.xy, 1.0);
   let q = vec3f(dot(s.h0.xyz, p), dot(s.h1.xyz, p), dot(s.h2.xyz, p));
   let uv = clamp(q.xy / q.z, vec2f(0.0), vec2f(1.0));
-  var col = textureSampleLevel(src, smp, uv, 0.0).rgb * s.misc.z;
-  if (s.misc.w > 0.5) { col = vec3f(0.0); }
+  let suv = s.crop.xy + uv * s.crop.zw;
+  var col: vec3f;
+  let mode = s.misc.w;
+  if (mode > 3.5) {
+    col = nv12(suv);
+  } else if (mode > 2.5) {
+    // grade de calibração: quadriculado, cruz no centro e bordas
+    let c = floor(uv * 8.0);
+    let chk = f32((i32(c.x) + i32(c.y)) % 2 == 0);
+    let line = 1.0 - smoothstep(0.0, 0.006, min(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+    col = mix(vec3f(0.12 + 0.2 * chk), vec3f(1.0), line);
+  } else if (mode > 1.5) {
+    col = s.col.rgb;
+  } else {
+    col = textureSampleLevel(src, smp, suv, 0.0).rgb;
+  }
+  col *= s.misc.z;
+  if (mode > 0.5 && mode < 1.5) { col = vec3f(0.0); }
   if (s.ed.x > 0.5) {
     // edição: grade de 8×8, contorno e cantos (lilás; amarelo na selecionada)
     let tint = select(vec3f(0.79, 0.64, 0.88), vec3f(1.0, 0.76, 0.12), s.ed.y > 0.5);
@@ -66,7 +115,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
       dot_ = max(dot_, 1.0 - smoothstep(0.035, 0.045, length(uv - cc)));
     }
     col = mix(col * 0.6, tint, max(max(grid * 0.35, border), dot_));
-    if (s.misc.w > 0.5) { col = mix(vec3f(0.08), tint, max(border, dot_)); }
+    if (mode > 0.5 && mode < 1.5) { col = mix(vec3f(0.08), tint, max(border, dot_)); }
   }
   return vec4f(col, 1.0);
 }
@@ -103,6 +152,17 @@ pub struct Mapper {
     safety: safety::Safety,
     size: (u32, u32),
     out_format: wgpu::TextureFormat,
+    /// Câmeras usadas por superfícies, pelo nome: textura, tamanho, NV12?, último quadro subido.
+    cams: std::collections::HashMap<String, CamTex>,
+}
+
+struct CamTex {
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    w: u32,
+    h: u32,
+    nv12: bool,
+    frame: u64,
 }
 
 impl Mapper {
@@ -112,7 +172,7 @@ impl Mapper {
         let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mapping"),
             entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(112) }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(144) }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
@@ -133,7 +193,52 @@ impl Mapper {
         let ubuf = Self::buf(dev, cap);
         let pre = Self::target(dev, w, h);
         let safety = safety::Safety::new(dev, &pre.1, out_format);
-        Self { pipe, bgl, ubuf, cap, pre, safety, size: (w, h), out_format }
+        Self { pipe, bgl, ubuf, cap, pre, safety, size: (w, h), out_format, cams: Default::default() }
+    }
+
+    /// Sobe o quadro de uma câmera usada por alguma superfície (só quando
+    /// `frame` mudou). Cada câmera já foi decodificada uma vez pelo app; aqui
+    /// é só o envio para a placa de vídeo.
+    pub fn set_camera(&mut self, r: &Renderer, name: &str, w: u32, h: u32, nv12: bool, frame: u64, data: &[u8]) {
+        let th = if nv12 { h * 3 / 2 } else { h };
+        let need = if nv12 { (w * th) as usize } else { (w * h * 4) as usize };
+        if w == 0 || h == 0 || data.len() < need {
+            return;
+        }
+        let fresh = match self.cams.get(name) {
+            Some(c) => c.w != w || c.h != h || c.nv12 != nv12,
+            None => true,
+        };
+        if fresh {
+            let tex = r.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("mapping-camera"),
+                size: wgpu::Extent3d { width: w, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if nv12 { wgpu::TextureFormat::R8Unorm } else { FORMAT },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            self.cams.insert(name.to_string(), CamTex { tex, view, w, h, nv12, frame: u64::MAX });
+        }
+        let c = self.cams.get_mut(name).unwrap();
+        if c.frame == frame {
+            return;
+        }
+        c.frame = frame;
+        r.queue.write_texture(
+            c.tex.as_image_copy(),
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(if nv12 { w } else { 4 * w }), rows_per_image: None },
+            wgpu::Extent3d { width: w, height: th, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// Esquece câmeras que nenhuma superfície usa mais (libera a textura).
+    pub fn keep_cameras(&mut self, used: &[String]) {
+        self.cams.retain(|k, _| used.iter().any(|u| u == k));
     }
 
     fn buf(dev: &wgpu::Device, n: u64) -> wgpu::Buffer {
@@ -169,26 +274,56 @@ impl Mapper {
             self.cap = (surfaces.len() as u64).next_power_of_two();
             self.ubuf = Self::buf(dev, self.cap);
         }
+        // fonte de cada superfície: textura (e modo); câmera sem quadro cai no final
+        let mut kinds: Vec<(f32, Option<&String>, [f32; 2])> = Vec::with_capacity(surfaces.len());
         for (i, s) in surfaces.iter().enumerate() {
+            let (mode, cam, wh, color) = match &s.source {
+                _ if s.mask => (1.0, None, [0.0; 2], [0.0; 3]),
+                Source::Final => (0.0, None, [0.0; 2], [0.0; 3]),
+                Source::Theme => (0.0, None, [0.0; 2], [0.0; 3]),
+                Source::Camera(n) => match self.cams.get(n) {
+                    Some(c) => (if c.nv12 { 4.0 } else { 0.0 }, Some(n), [c.w as f32, c.h as f32], [0.0; 3]),
+                    None => (0.0, None, [0.0; 2], [0.0; 3]),
+                },
+                Source::Color(c) => (2.0, None, [0.0; 2], *c),
+                Source::Test => (3.0, None, [0.0; 2], [0.0; 3]),
+            };
+            kinds.push((mode, cam, wh));
             let h = square_to_quad_inv(s.quad);
             let q = s.quad;
-            let data: [f32; 28] = [
+            let cr = s.crop;
+            let data: [f32; 36] = [
                 q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1],
                 h[0][0], h[0][1], h[0][2], 0.0, h[1][0], h[1][1], h[1][2], 0.0, h[2][0], h[2][1], h[2][2], 0.0,
-                size.0 as f32, size.1 as f32, s.opacity.clamp(0.0, 1.0), if s.mask { 1.0 } else { 0.0 },
-                if s.edit { 1.0 } else { 0.0 }, if s.selected { 1.0 } else { 0.0 }, 0.0, 0.0,
+                size.0 as f32, size.1 as f32, s.opacity.clamp(0.0, 1.0), mode,
+                if s.edit { 1.0 } else { 0.0 }, if s.selected { 1.0 } else { 0.0 }, wh[0], wh[1],
+                cr[0], cr[1], cr[2].max(0.01), cr[3].max(0.01),
+                color[0], color[1], color[2], 1.0,
             ];
             r.queue.write_buffer(&self.ubuf, i as u64 * STRIDE, bytemuck::cast_slice(&data));
         }
-        let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("mapping"),
-            layout: &self.bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.ubuf, offset: 0, size: wgpu::BufferSize::new(112) }) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&r.final_.view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&r.sampler) },
-            ],
-        });
+        let ub = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.ubuf, offset: 0, size: wgpu::BufferSize::new(144) });
+        let mk = |view: &wgpu::TextureView| {
+            dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mapping"),
+                layout: &self.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: ub.clone() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&r.sampler) },
+                ],
+            })
+        };
+        let bg_final = mk(&r.final_.view);
+        let bg_theme = surfaces.iter().any(|s| s.source == Source::Theme && !s.mask).then(|| mk(r.theme_view()));
+        let mut bg_cams: std::collections::HashMap<&String, wgpu::BindGroup> = Default::default();
+        for (_, cam, _) in &kinds {
+            if let Some(n) = cam {
+                if !bg_cams.contains_key(n) {
+                    bg_cams.insert(n, mk(&self.cams[*n].view));
+                }
+            }
+        }
         {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mapping"),
@@ -202,7 +337,12 @@ impl Mapper {
             for pass_mask in [false, true] {
                 for (i, s) in surfaces.iter().enumerate() {
                     if s.mask == pass_mask {
-                        p.set_bind_group(0, &bg, &[(i as u64 * STRIDE) as u32]);
+                        let bg = match (&kinds[i].1, &s.source) {
+                            (Some(n), _) => &bg_cams[n],
+                            (None, Source::Theme) if !s.mask => bg_theme.as_ref().unwrap_or(&bg_final),
+                            _ => &bg_final,
+                        };
+                        p.set_bind_group(0, bg, &[(i as u64 * STRIDE) as u32]);
                         p.draw(0..6, 0..1);
                     }
                 }

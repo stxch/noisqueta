@@ -408,6 +408,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 u.actions.push(Action::MapEdit(!u.map_edit));
             }
         });
+        let cam_names: Vec<String> = u.cams.iter().map(|c| c.label.clone()).collect();
         let mut del = None;
         for (i, s) in u.p.room.surfaces.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -428,6 +429,44 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 }
                 if ui.small_button("×").on_hover_text("apagar").clicked() {
                     del = Some(i);
+                }
+            });
+            if s.mask {
+                continue;
+            }
+            // fonte e recorte da superfície
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                let label = match s.source.as_str() {
+                    "tema" => "visual sem logo".to_string(),
+                    "cor" => "cor".to_string(),
+                    "teste" => "grade de teste".to_string(),
+                    c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
+                    _ => "visual final".to_string(),
+                };
+                egui::ComboBox::from_id_salt(("fonte", i)).selected_text(label).width(150.0).show_ui(ui, |ui| {
+                    let mut pick = |ui: &mut egui::Ui, key: String, name: &str| {
+                        if ui.selectable_label(s.source == key, name).clicked() {
+                            s.source = key;
+                            u.changed = true;
+                        }
+                    };
+                    pick(ui, "final".into(), "visual final (o mesmo da gravação)");
+                    pick(ui, "tema".into(), "visual sem logo");
+                    for n in &cam_names {
+                        pick(ui, format!("camera:{n}"), &format!("câmera {n}"));
+                    }
+                    pick(ui, "cor".into(), "cor");
+                    pick(ui, "teste".into(), "grade de teste (calibração)");
+                });
+                if s.source == "cor" {
+                    u.changed |= ui.color_edit_button_rgb(&mut s.color).changed();
+                }
+                if matches!(s.source.as_str(), "final" | "tema") || s.source.starts_with("camera:") {
+                    ui.label(RichText::new("recorte").small().color(DIM)).on_hover_text("Parte da imagem nesta superfície (x, y, largura, altura). Ex.: duas superfícies com metades diferentes do mesmo visual.");
+                    for k in 0..4 {
+                        u.changed |= ui.add(egui::DragValue::new(&mut s.crop[k]).range(0.0..=1.0).speed(0.01).max_decimals(2)).changed();
+                    }
                 }
             });
         }

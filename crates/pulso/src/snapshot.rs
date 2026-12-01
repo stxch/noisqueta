@@ -303,14 +303,26 @@ pub fn mapping_png(args: &[String]) -> Result<()> {
     let view = tex.create_view(&Default::default());
     use pulso_render::mapping::{Mapper, SurfaceGpu};
     let mut m = Mapper::new(&r, w, h, pulso_render::FORMAT);
-    let s = |quad, mask, edit, selected| SurfaceGpu { quad, opacity: 1.0, mask, edit, selected };
+    use pulso_render::mapping::Source;
+    let s = |quad, mask, edit, selected| SurfaceGpu { quad, opacity: 1.0, mask, edit, selected, source: Source::Final, crop: [0.0, 0.0, 1.0, 1.0] };
     for (edit, suf) in [(false, "show"), (true, "edit")] {
-        let surf = [
-            s([[0.06, 0.12], [0.36, 0.18], [0.34, 0.62], [0.08, 0.66]], false, edit, false),
-            s([[0.45, 0.08], [0.62, 0.08], [0.62, 0.92], [0.45, 0.92]], false, edit, edit),
-            s([[0.70, 0.55], [0.97, 0.50], [0.95, 0.88], [0.72, 0.95]], false, edit, false),
-            s([[0.50, 0.40], [0.57, 0.40], [0.57, 0.50], [0.50, 0.50]], true, edit, false),
+        // 1: final inteiro · 2: tema puro, só a metade de cima · 3: câmera NV12 · 4: cor · 5: grade · máscara
+        let cam_name = "teste".to_string();
+        let (cw, ch) = (img.width() / 2 * 2, img.height() / 2 * 2);
+        m.set_camera(&r, &cam_name, cw, ch, true, 1, &rgba_to_nv12(img.as_raw(), img.width(), cw, ch));
+        let mut surf = vec![
+            s([[0.04, 0.10], [0.30, 0.16], [0.28, 0.55], [0.06, 0.58]], false, edit, false),
+            s([[0.36, 0.06], [0.52, 0.06], [0.52, 0.55], [0.36, 0.55]], false, edit, edit),
+            s([[0.62, 0.08], [0.96, 0.12], [0.94, 0.50], [0.64, 0.46]], false, edit, false),
+            s([[0.06, 0.66], [0.30, 0.66], [0.30, 0.94], [0.06, 0.94]], false, edit, false),
+            s([[0.40, 0.64], [0.94, 0.60], [0.96, 0.96], [0.38, 0.96]], false, edit, false),
+            s([[0.42, 0.25], [0.47, 0.25], [0.47, 0.33], [0.42, 0.33]], true, edit, false),
         ];
+        surf[1].source = Source::Theme;
+        surf[1].crop = [0.0, 0.0, 1.0, 0.5];
+        surf[2].source = Source::Camera(cam_name.clone());
+        surf[3].source = Source::Color([0.9, 0.1, 0.15]);
+        surf[4].source = Source::Test;
         let mut enc = r.device().create_command_encoder(&Default::default());
         m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false);
         r.queue().submit([enc.finish()]);

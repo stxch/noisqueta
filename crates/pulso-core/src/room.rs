@@ -17,11 +17,18 @@ pub struct Surface {
     pub mask: bool,
     /// Desligada sem apagar.
     pub off: bool,
+    /// Fonte: "final" (o visual de sempre), "tema" (o tema puro, sem o passe
+    /// final), "camera:<nome>", "cor" ou "teste" (grade de calibração).
+    pub source: String,
+    /// Recorte da fonte: x, y, largura, altura em 0..1 (um tema, várias regiões).
+    pub crop: [f32; 4],
+    /// Cor da fonte "cor".
+    pub color: [f32; 3],
 }
 
 impl Default for Surface {
     fn default() -> Self {
-        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false }
+        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false, source: "final".into(), crop: [0.0, 0.0, 1.0, 1.0], color: [0.79, 0.64, 0.88] }
     }
 }
 
