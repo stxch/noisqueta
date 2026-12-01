@@ -1737,6 +1737,9 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
                     u.actions.push(Action::CamsReopen);
                 }
             }
+            if !u.p.perf_bench.is_empty() {
+                ui.label(RichText::new("ⓘ").small().color(DIM)).on_hover_text(format!("Medido na primeira abertura: {}", u.p.perf_bench));
+            }
             u.changed |= ui.checkbox(&mut u.p.dyn_res, "resolução automática").on_hover_text("Se a placa de vídeo não dá conta, a resolução interna do visual desce sozinha (até 50%) e volta quando sobra folga. O arquivo gravado não muda de tamanho.").changed();
         });
         let saida = match u.out_monitor {

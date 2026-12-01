@@ -246,6 +246,68 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Benchmark curto da primeira abertura (T10): tema pesado (Analógico) e uma
+/// transição a 1080p num device só para isso, ~2–3 s. Devolve (ms por
+/// quadro do tema, ms por quadro da transição, vídeo integrado?, nome da GPU).
+pub fn quick_bench() -> Result<(f32, f32, bool, String)> {
+    let (device, queue, info) = headless_device()?;
+    let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
+    let mut r = Renderer::new(device, queue, 1920, 1080)?;
+    let vis = crate::vis::Vis { t: 3.0, ..Default::default() };
+    let sig = pulso_core::Signals { bass: 0.6, mid: 0.5, high: 0.4, beat: 0.5, ..Default::default() };
+    let p = Params::default().params_of(ThemeId::Analog);
+    let ms = pulso_midi::Ms::default();
+    let time = |r: &mut Renderer, frame: &Frame, n: u32| -> Result<f32> {
+        // aquece (compila pipelines e tira a placa do clock de economia)
+        for _ in 0..30 {
+            let mut enc = r.device().create_command_encoder(&Default::default());
+            r.render(&mut enc, frame);
+            r.queue().submit([enc.finish()]);
+        }
+        let _ = r.read_final()?;
+        // melhor de 3 lotes: o que sobra é o custo do quadro, não o ruído da máquina
+        let mut best = f32::MAX;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                let mut enc = r.device().create_command_encoder(&Default::default());
+                r.render(&mut enc, frame);
+                r.queue().submit([enc.finish()]);
+            }
+            let _ = r.read_final()?;
+            best = best.min(t0.elapsed().as_secs_f32() * 1000.0 / n as f32);
+        }
+        Ok(best)
+    };
+    let base = Frame { theme: ThemeId::Analog, tu: vis.theme_uniforms(&sig, &p, false, 0.0), ou: vis.out_uniforms(&sig, &p, &ms), tr: None, safety: SafetyFrame::default() };
+    let heavy = time(&mut r, &base, 40)?;
+    let sp = Params::default().params_of(ThemeId::Simas);
+    let tr = Frame {
+        theme: ThemeId::Simas,
+        tu: vis.theme_uniforms(&sig, &sp, false, 0.0),
+        tr: Some(TrFrame { from: ThemeId::Analog, from_tu: base.tu, mode: 1, p: 0.5, t: 3.0, beat: 0.5, c: [[1.0; 4]; 3], freeze_old: false }),
+        ..base
+    };
+    let trans = time(&mut r, &tr, 20)?;
+    Ok((heavy, trans, integrated, info.name))
+}
+
+/// Perfil sugerido pelo benchmark: com o orçamento de 33 ms (30 fps) e folga
+/// para câmeras, gravação e o Rekordbox, o visual deve ocupar pouco da GPU.
+pub fn perf_for(heavy_ms: f32, trans_ms: f32, integrated: bool) -> &'static str {
+    let worst = heavy_ms.max(trans_ms * 0.6);
+    if integrated {
+        // vídeo integrado divide a memória com o Rekordbox e as câmeras: mais folga
+        if worst <= 6.0 { "balanced" } else { "economy" }
+    } else if worst <= 12.0 {
+        "performance"
+    } else if worst <= 20.0 {
+        "balanced"
+    } else {
+        "economy"
+    }
+}
+
 /// RGBA → NV12 (BT.601, faixa limitada), como o ffmpeg entrega a webcam.
 fn rgba_to_nv12(rgba: &[u8], stride_w: u32, w: u32, h: u32) -> Vec<u8> {
     let (w, h, sw) = (w as usize, h as usize, stride_w as usize);

@@ -293,6 +293,8 @@ pub struct App {
     /// Performance Guard (T9) e quadros descartados na janela anterior.
     guard: crate::guard::Guard,
     guard_dropped: u64,
+    /// Benchmark da primeira abertura rodando numa thread.
+    first_bench: Option<std::sync::mpsc::Receiver<Result<(f32, f32, bool, String), String>>>,
     /// Resolução interna dinâmica (T7).
     dynres: crate::dynres::DynRes,
     /// Cópia pequena do visual para o preview no celular.
@@ -434,6 +436,7 @@ impl App {
             disk_check: Instant::now(),
             guard: Default::default(),
             guard_dropped: 0,
+            first_bench: None,
             dynres: crate::dynres::DynRes::new(Instant::now()),
             grab: None,
             cam_luma: 0.4,
@@ -476,6 +479,17 @@ impl App {
         let info = adapter.get_info();
         let gpu_name = format!("{} ({:?})", info.name, info.backend);
         log::info!("GPU: {gpu_name}");
+        if self.p.perf_bench.is_empty() && self.p.perf.is_empty() && self.bench.is_none() {
+            // primeira abertura: mede a placa de vídeo e escolhe o perfil sozinho
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("noisqueta-benchmark".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::snapshot::quick_bench().map_err(|e| e.to_string()));
+                })
+                .ok();
+            self.first_bench = Some(rx);
+        }
         {
             // teste real dos codificadores de vídeo (uma vez por placa/versão/tamanho)
             let o = self.rec_options();
@@ -1740,6 +1754,27 @@ impl App {
         self.last_frame = Instant::now();
         self.analysis_poll();
         self.overlay_sync();
+        if let Some(rx) = &self.first_bench {
+            if let Ok(r) = rx.try_recv() {
+                self.first_bench = None;
+                match r {
+                    Ok((heavy, trans, integrated, name)) => {
+                        let key = crate::snapshot::perf_for(heavy, trans, integrated);
+                        self.p.apply_perf(key);
+                        self.p.perf_bench = format!("{name}: tema pesado {heavy:.1} ms, transição {trans:.1} ms a 1080p → {key}");
+                        log::info!("benchmark da primeira abertura: {}", self.p.perf_bench);
+                        self.flash_msg(format!("Desempenho ajustado para esta máquina: perfil {key}. Dá para trocar em Sistema → Saída."));
+                        self.rig.cam_h = self.p.cam_h;
+                        self.rig.cam_fps = self.p.cam_fps;
+                        self.dirty = true;
+                    }
+                    Err(e) => {
+                        log::warn!("benchmark da primeira abertura falhou: {e}");
+                        self.p.perf_bench = "falhou".into();
+                    }
+                }
+            }
+        }
         if !self.cams_started {
             self.start_cams();
         }

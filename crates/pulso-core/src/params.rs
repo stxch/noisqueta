@@ -234,6 +234,8 @@ pub struct Params {
     pub cam_fps: u32,
     /// Baixa a resolução interna sozinho quando a placa de vídeo não dá conta.
     pub dyn_res: bool,
+    /// Resultado do benchmark da primeira abertura (vazio = ainda não rodou).
+    pub perf_bench: String,
 }
 
 /// Perfis de desempenho (metas a validar, não garantias).
@@ -523,6 +525,7 @@ impl Default for Params {
             cam_h: 720,
             cam_fps: 30,
             dyn_res: true,
+            perf_bench: String::new(),
         }
     }
 }
