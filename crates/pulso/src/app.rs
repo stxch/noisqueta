@@ -2454,7 +2454,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.bench.as_ref().is_some_and(|b| Instant::now() >= b.0) && self.rec.is_none() {
+        // --bench: só fecha depois que a gravação (se houver) terminou de gerar o MP4
+        let finishing = matches!(self.rec_finish.lock().map(|f| f.clone()), Ok(recorder::Finish::Working(_)));
+        if self.bench.as_ref().is_some_and(|b| Instant::now() >= b.0) && self.rec.is_none() && self.auto_rec.is_none() && !finishing {
             log::info!("bench terminou: {:?}", self.tele.csv_path);
             self.bench = None;
             self.quit = true;
