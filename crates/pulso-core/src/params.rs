@@ -236,6 +236,8 @@ pub struct Params {
     pub dyn_res: bool,
     /// Resultado do benchmark da primeira abertura (vazio = ainda não rodou).
     pub perf_bench: String,
+    /// Room Mapping (projetor no quarto). Desligado por padrão.
+    pub room: crate::room::RoomConfig,
 }
 
 /// Perfis de desempenho (metas a validar, não garantias).
@@ -526,6 +528,7 @@ impl Default for Params {
             cam_fps: 30,
             dyn_res: true,
             perf_bench: String::new(),
+            room: Default::default(),
         }
     }
 }

@@ -31,26 +31,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 "#;
 
-/// Homografia do quadrado unitário para o quadrilátero `q` (cantos em ordem
-/// sup-esq, sup-dir, inf-dir, inf-esq), devolvida já invertida (saída -> fonte).
-pub fn square_to_quad_inv(q: [[f32; 2]; 4]) -> [[f32; 3]; 3] {
-    let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = q.map(|p| (p[0] as f64, p[1] as f64));
-    let (dx1, dy1, dx2, dy2) = (x1 - x2, y1 - y2, x3 - x2, y3 - y2);
-    let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
-    let den = dx1 * dy2 - dx2 * dy1;
-    let g = (sx * dy2 - dx2 * sy) / den;
-    let h = (dx1 * sy - sx * dy1) / den;
-    let m = [[x1 - x0 + g * x1, x3 - x0 + h * x3, x0], [y1 - y0 + g * y1, y3 - y0 + h * y3, y0], [g, h, 1.0]];
-    // inversa 3x3
-    let d = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    let c = |r1: usize, c1: usize, r2: usize, c2: usize| m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1];
-    let inv = [
-        [c(1, 1, 2, 2) / d, -c(0, 1, 2, 2) / d, c(0, 1, 1, 2) / d],
-        [-c(1, 0, 2, 2) / d, c(0, 0, 2, 2) / d, -c(0, 0, 1, 2) / d],
-        [c(1, 0, 2, 1) / d, -c(0, 0, 2, 1) / d, c(0, 0, 1, 1) / d],
-    ];
-    inv.map(|r| r.map(|v| v as f32))
-}
+pub use crate::mapping::square_to_quad_inv;
 
 /// Mede `n` quadros de render normal e `n` quadros de render + mapping
 /// (`surfaces` superfícies + limitador). Devolve (ms sem, ms com).

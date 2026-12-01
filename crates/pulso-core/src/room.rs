@@ -1,0 +1,132 @@
+//! Room Mapping: superfícies do quarto onde o projetor desenha (quadro, porta,
+//! cama, teto…). Só dados: posição dos 4 cantos em coordenadas da saída do
+//! projetor (0..1, origem no canto superior esquerdo), fonte e opacidade.
+//! Desligado por padrão; sem ele ligado, nada do mapping roda nem é alocado.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surface {
+    pub name: String,
+    /// Cantos: superior esquerdo, superior direito, inferior direito, inferior esquerdo.
+    pub quad: [[f32; 2]; 4],
+    pub opacity: f32,
+    /// Máscara: pinta de preto por cima (tomada, espelho, rosto, lente…).
+    pub mask: bool,
+    /// Desligada sem apagar.
+    pub off: bool,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomConfig {
+    /// Mapping ligado (opt-in; nunca liga sozinho ao achar um projetor).
+    pub enabled: bool,
+    pub surfaces: Vec<Surface>,
+    /// Salas salvas com nome (quarto, festa…), com a proporção da tela.
+    pub presets: BTreeMap<String, RoomPreset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoomPreset {
+    pub surfaces: Vec<Surface>,
+    /// Resolução da saída quando foi salva (para avisar se mudou).
+    pub size: [u32; 2],
+}
+
+impl Default for RoomConfig {
+    fn default() -> Self {
+        Self { enabled: false, surfaces: Vec::new(), presets: BTreeMap::new() }
+    }
+}
+
+impl RoomConfig {
+    /// Uma superfície nova no meio da tela, com nome único.
+    pub fn add(&mut self, name: &str, mask: bool) -> usize {
+        let n = self.surfaces.len();
+        let off = 0.04 * (n % 5) as f32;
+        let mut s = Surface { name: format!("{name} {}", n + 1), mask, ..Default::default() };
+        for c in &mut s.quad {
+            c[0] += off;
+            c[1] += off;
+        }
+        self.surfaces.push(s);
+        n
+    }
+
+    /// Canto mais perto de `p` (0..1) dentro de `radius`: (superfície, canto).
+    pub fn pick_corner(&self, p: [f32; 2], radius: f32) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize, f32)> = None;
+        for (i, s) in self.surfaces.iter().enumerate() {
+            for (k, c) in s.quad.iter().enumerate() {
+                let d = ((c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2)).sqrt();
+                if d <= radius && best.is_none_or(|b| d < b.2) {
+                    best = Some((i, k, d));
+                }
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
+    /// Ponto dentro de alguma superfície (para arrastar a superfície inteira).
+    pub fn pick_surface(&self, p: [f32; 2]) -> Option<usize> {
+        self.surfaces.iter().rposition(|s| inside(&s.quad, p))
+    }
+
+    pub fn save_preset(&mut self, name: &str, size: [u32; 2]) {
+        let n = name.trim();
+        if !n.is_empty() {
+            self.presets.insert(n.chars().take(40).collect(), RoomPreset { surfaces: self.surfaces.clone(), size });
+        }
+    }
+
+    pub fn load_preset(&mut self, name: &str) -> Option<[u32; 2]> {
+        let p = self.presets.get(name)?.clone();
+        self.surfaces = p.surfaces;
+        Some(p.size)
+    }
+}
+
+/// Ponto dentro de um quadrilátero convexo ou côncavo (paridade de cruzamentos).
+pub fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
+    let mut c = false;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 3) % 4]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            c = !c;
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pega_o_canto_mais_perto_e_a_superficie_por_dentro() {
+        let mut r = RoomConfig::default();
+        r.add("quadro", false);
+        r.add("porta", false);
+        let c = r.surfaces[1].quad[2];
+        assert_eq!(r.pick_corner([c[0] + 0.01, c[1]], 0.03), Some((1, 2)));
+        assert_eq!(r.pick_corner([0.0, 0.0], 0.03), None);
+        assert_eq!(r.pick_surface([0.5, 0.5]), Some(1), "a de cima ganha");
+        assert_eq!(r.pick_surface([0.05, 0.05]), None);
+        r.save_preset("quarto", [1920, 1080]);
+        r.surfaces.clear();
+        assert_eq!(r.load_preset("quarto"), Some([1920, 1080]));
+        assert_eq!(r.surfaces.len(), 2);
+        let txt = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<RoomConfig>(&txt).unwrap(), r);
+    }
+}

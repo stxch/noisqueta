@@ -268,6 +268,60 @@ pub fn poc_mapping() -> Result<()> {
     Ok(())
 }
 
+/// `pulso --mapping-png <imagem> <saida-prefixo>`: projeção do Room Mapping
+/// (3 superfícies em perspectiva + 1 máscara) numa textura fora da tela, com
+/// e sem o modo de edição. Confere o mapper sem precisar de projetor.
+pub fn mapping_png(args: &[String]) -> Result<()> {
+    let (img_path, out) = match args {
+        [a, b, ..] => (a.clone(), b.clone()),
+        _ => return Err(anyhow!("uso: pulso --mapping-png <imagem> <saida-prefixo>")),
+    };
+    let (device, queue, _) = headless_device()?;
+    let mut r = Renderer::new(device.clone(), queue, 1280, 720)?;
+    let img = image::open(&img_path)?.to_rgba8();
+    r.set_media_rgba(img.width(), img.height(), img.as_raw());
+    let vis = crate::vis::Vis { t: 3.0, ..Default::default() };
+    let sig = pulso_core::Signals { bass: 0.4, ..Default::default() };
+    let p = Params::default().params_of(ThemeId::Noite);
+    let frame = Frame { theme: ThemeId::Noite, tu: vis.theme_uniforms(&sig, &p, false, 0.0), ou: vis.out_uniforms(&sig, &p, &pulso_midi::Ms::default()), tr: None, safety: SafetyFrame::default() };
+    for _ in 0..20 {
+        let mut enc = r.device().create_command_encoder(&Default::default());
+        r.render(&mut enc, &frame);
+        r.queue().submit([enc.finish()]);
+    }
+    let (w, h) = (1280u32, 720u32);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("proj"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: pulso_render::FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    use pulso_render::mapping::{Mapper, SurfaceGpu};
+    let mut m = Mapper::new(&r, w, h, pulso_render::FORMAT);
+    let s = |quad, mask, edit, selected| SurfaceGpu { quad, opacity: 1.0, mask, edit, selected };
+    for (edit, suf) in [(false, "show"), (true, "edit")] {
+        let surf = [
+            s([[0.06, 0.12], [0.36, 0.18], [0.34, 0.62], [0.08, 0.66]], false, edit, false),
+            s([[0.45, 0.08], [0.62, 0.08], [0.62, 0.92], [0.45, 0.92]], false, edit, edit),
+            s([[0.70, 0.55], [0.97, 0.50], [0.95, 0.88], [0.72, 0.95]], false, edit, false),
+            s([[0.50, 0.40], [0.57, 0.40], [0.57, 0.50], [0.50, 0.50]], true, edit, false),
+        ];
+        let mut enc = r.device().create_command_encoder(&Default::default());
+        m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false);
+        r.queue().submit([enc.finish()]);
+        let px = r.read_texture(&tex)?;
+        let path = format!("{out}-{suf}.png");
+        image::RgbaImage::from_raw(w, h, px).ok_or_else(|| anyhow!("quadro"))?.save(&path)?;
+        println!("salvo: {path}");
+    }
+    Ok(())
+}
+
 /// Benchmark curto da primeira abertura (T10): tema pesado (Analógico) e uma
 /// transição a 1080p num device só para isso, ~2–3 s. Devolve (ms por
 /// quadro do tema, ms por quadro da transição, vídeo integrado?, nome da GPU).

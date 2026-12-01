@@ -12,6 +12,7 @@ pub mod rec;
 pub mod safety;
 pub mod timer;
 pub mod poc_mapping;
+pub mod mapping;
 pub mod uniforms;
 
 use pulso_core::ThemeId;
@@ -597,7 +598,12 @@ impl Renderer {
 
     /// Lê o quadro final como RGBA8 (para snapshot). Bloqueia até a GPU terminar.
     pub fn read_final(&self) -> anyhow::Result<Vec<u8>> {
-        let (w, h) = (self.w, self.h);
+        self.read_texture(&self.final_.tex)
+    }
+
+    /// Lê uma textura RGBA8 (com COPY_SRC) para a CPU. Bloqueia.
+    pub fn read_texture(&self, tex: &wgpu::Texture) -> anyhow::Result<Vec<u8>> {
+        let (w, h) = (tex.width(), tex.height());
         let bpr = (4 * w).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -607,7 +613,7 @@ impl Renderer {
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            self.final_.tex.as_image_copy(),
+            tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
@@ -751,6 +757,7 @@ mod tests {
         validate(&safety::measure_source(), "seguranca-medir");
         validate(&safety::state_source(), "seguranca-estado");
         validate(&safety::apply_source(), "seguranca-aplicar");
+        validate(mapping::SHADER, "mapping");
     }
 
     /// Strobo de tela cheia a 8 Hz (preto ↔ branco): sem a camada de segurança

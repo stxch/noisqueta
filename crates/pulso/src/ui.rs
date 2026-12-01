@@ -369,6 +369,109 @@ fn update_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     });
 }
 
+/// Room Mapping: superfícies do quarto (opt-in; desligado não roda nada).
+fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Mapping (projetor no quarto)", false, |ui| {
+        let mut on = u.p.room.enabled;
+        if ui
+            .checkbox(&mut on, "ligar mapping")
+            .on_hover_text("Projeta o visual em partes do quarto (quadro, porta, cama, teto). Só com projetor ou janela de saída; a gravação não muda. Desligado, não gasta nada.")
+            .changed()
+        {
+            u.p.room.enabled = on;
+            if !on && u.map_edit {
+                u.actions.push(Action::MapEdit(false));
+            }
+            u.changed = true;
+        }
+        if !u.p.room.enabled {
+            ui.label(RichText::new("Desenhe superfícies e o projetor mostra o visual só nelas, na perspectiva certa. Máscaras apagam o que não deve ser iluminado (tomada, espelho, rosto).").small().color(DIM));
+            return;
+        }
+        if u.out_monitor.is_none() {
+            ui.label(RichText::new("Sem projetor em tela cheia: o mapping aparece na janela de saída.").small().color(Color32::from_rgb(0xff, 0xc2, 0x1f)));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("+ superfície").clicked() {
+                let i = u.p.room.add("superfície", false);
+                u.actions.push(Action::MapEdit(true));
+                let _ = i;
+                u.changed = true;
+            }
+            if ui.button("+ máscara").on_hover_text("Área preta por cima: o projetor não ilumina ali.").clicked() {
+                u.p.room.add("máscara", true);
+                u.actions.push(Action::MapEdit(true));
+                u.changed = true;
+            }
+            let t = if u.map_edit { "terminar edição" } else { "editar na parede" };
+            if ui.selectable_label(u.map_edit, t).on_hover_text("Mostra a grade e os cantos no projetor. Arraste um canto para encaixar na superfície; arraste por dentro para mover a superfície inteira.").clicked() {
+                u.actions.push(Action::MapEdit(!u.map_edit));
+            }
+        });
+        let mut del = None;
+        for (i, s) in u.p.room.surfaces.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let sel = u.map_sel == Some(i);
+                let mut name = RichText::new(if s.mask { "▪" } else { "▫" });
+                if sel {
+                    name = name.color(Color32::from_rgb(0xff, 0xc2, 0x1f));
+                }
+                ui.label(name);
+                u.changed |= ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(110.0)).changed();
+                if !s.mask {
+                    u.changed |= ui.add(egui::Slider::new(&mut s.opacity, 0.0..=1.0).show_value(false)).on_hover_text("brilho desta superfície").changed();
+                }
+                let mut vis = !s.off;
+                if ui.checkbox(&mut vis, "").on_hover_text("mostrar").changed() {
+                    s.off = !vis;
+                    u.changed = true;
+                }
+                if ui.small_button("×").on_hover_text("apagar").clicked() {
+                    del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del {
+            u.p.room.surfaces.remove(i);
+            u.changed = true;
+        }
+        // salas salvas
+        let id = egui::Id::new("sala-nome");
+        let mut nome: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut nome).hint_text("nome da sala (ex.: quarto)").desired_width(160.0));
+            if ui.add_enabled(!nome.trim().is_empty(), egui::Button::new("salvar sala")).clicked() {
+                u.actions.push(Action::MapSaveRoom(nome.trim().to_string()));
+            }
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(id, nome));
+        let names: Vec<String> = u.p.room.presets.keys().cloned().collect();
+        if !names.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("carregar:").small().color(DIM));
+                let mut drop = None;
+                for n in names {
+                    let r = ui.small_button(&n).on_hover_text("botão direito: apagar");
+                    if r.clicked() {
+                        u.p.room.load_preset(&n);
+                        u.changed = true;
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button(format!("Apagar \"{n}\"")).clicked() {
+                            drop = Some(n.clone());
+                            ui.close();
+                        }
+                    });
+                }
+                if let Some(n) = drop {
+                    u.p.room.presets.remove(&n);
+                    u.changed = true;
+                }
+            });
+        }
+    });
+}
+
 /// Brilho, contraste e reação à luz do lugar.
 fn look_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Brilho e ambiente", true, |ui| {
@@ -981,6 +1084,8 @@ pub enum Action {
     OverlayPick,
     PhraseSync,
     UpdateNow,
+    MapEdit(bool),
+    MapSaveRoom(String),
     Mark,
     CamsReopen,
     OutputMode(String),
@@ -1034,6 +1139,9 @@ pub struct CamRow {
 }
 
 pub struct UiCtx<'a> {
+    /// Editor do mapping ligado e superfície selecionada.
+    pub map_edit: bool,
+    pub map_sel: Option<usize>,
     pub update: crate::update::State,
     pub p: &'a mut Params,
     pub sig: &'a Signals,
@@ -1304,7 +1412,7 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 fn tab_of(title: &str) -> usize {
     match title {
         "Meu perfil" | "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
-        "Logo na tela" | "Brilho e ambiente" => 4,
+        "Logo na tela" | "Brilho e ambiente" | "Mapping (projetor no quarto)" => 4,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,
@@ -1565,6 +1673,7 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
 
     profiles_section(ui, u);
     look_section(ui, u);
+    mapping_section(ui, u);
     style_section(ui, u);
     blocks_section(ui, u);
     overlay_section(ui, u);

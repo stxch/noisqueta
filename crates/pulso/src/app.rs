@@ -299,6 +299,14 @@ pub struct App {
     dynres: crate::dynres::DynRes,
     /// Cópia pequena do visual para o preview no celular.
     grab: Option<crate::grab::Grab>,
+    /// Room Mapping: só existe com o mapping ligado (desligado = nada alocado nem desenhado).
+    mapper: Option<pulso_render::mapping::Mapper>,
+    /// Editor do mapping: arrastar cantos na própria janela do projetor.
+    map_edit: bool,
+    map_sel: Option<usize>,
+    /// Arrastando: (superfície, canto ou None = a superfície inteira, último ponto).
+    map_drag: Option<(usize, Option<usize>, [f32; 2])>,
+    out_cursor: [f32; 2],
     /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
     cam_luma: f32,
     room_luma: Option<f32>,
@@ -439,6 +447,11 @@ impl App {
             first_bench: None,
             dynres: crate::dynres::DynRes::new(Instant::now()),
             grab: None,
+            mapper: None,
+            map_edit: false,
+            map_sel: None,
+            map_drag: None,
+            out_cursor: [0.5, 0.5],
             cam_luma: 0.4,
             room_luma: None,
             expo: 1.0,
@@ -1625,6 +1638,24 @@ impl App {
                 self.cam_force = true;
                 self.dirty = true;
             }
+            Action::MapEdit(on) => {
+                self.map_edit = on;
+                self.map_drag = None;
+                if !on {
+                    self.map_sel = None;
+                }
+                // cursor visível no projetor só para editar
+                if let Some(g) = self.gpu.as_ref() {
+                    g.out.window.set_cursor_visible(on || self.out_on.is_none());
+                }
+                self.dirty = true;
+            }
+            Action::MapSaveRoom(n) => {
+                let size = self.gpu.as_ref().map(|g| [g.out.config.width, g.out.config.height]).unwrap_or([0, 0]);
+                self.p.room.save_preset(&n, size);
+                self.flash_msg(format!("Sala \"{n}\" salva."));
+                self.dirty = true;
+            }
             Action::UpdateNow => {
                 self.upd_reopen = true;
                 self.quit = true;
@@ -2131,9 +2162,32 @@ impl App {
         let t_acq = Instant::now();
         let st = if self.out_hidden { None } else { g.out.acquire(&device) };
         self.prof[1] += t_acq.elapsed().as_secs_f32() * 1000.0;
+        // Room Mapping: só com ele ligado; desligado, o caminho é o blit de sempre
+        // e o Mapper nem existe (nada alocado). Roda depois da captura da gravação:
+        // a projeção corrigida nunca entra no arquivo gravado.
+        let map_on = self.p.room.enabled && !self.p.room.surfaces.is_empty() && st.is_some();
+        if !self.p.room.enabled && self.mapper.is_some() {
+            self.mapper = None;
+        }
         if let Some(st) = &st {
             let view = st.texture.create_view(&Default::default());
-            g.renderer.blit(&mut enc, &view, g.out.config.format);
+            if map_on {
+                let size = (g.out.config.width, g.out.config.height);
+                let mapper = self.mapper.get_or_insert_with(|| pulso_render::mapping::Mapper::new(&g.renderer, size.0, size.1, g.out.config.format));
+                let surf: Vec<pulso_render::mapping::SurfaceGpu> = self
+                    .p
+                    .room
+                    .surfaces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.off)
+                    .map(|(i, s)| pulso_render::mapping::SurfaceGpu { quad: s.quad, opacity: s.opacity, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i) })
+                    .collect();
+                mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode);
+                g.renderer.gpu_mark(&mut enc, "mapping");
+            } else {
+                g.renderer.blit(&mut enc, &view, g.out.config.format);
+            }
         }
         // preview no celular: só copia enquanto a página /ver estiver aberta
         let want_view = self.guard.level == 0 && self.rig.phones.as_ref().is_some_and(|p| p.preview_wanted());
@@ -2155,6 +2209,7 @@ impl App {
                     "limitador" => "gpu_limitador",
                     "gravacao_nv12" => "gpu_gravacao_nv12",
                     "telas_preview" => "gpu_telas_preview",
+                    "mapping" => "gpu_mapping",
                     "gpu_total" => "gpu_total",
                     _ => "gpu_outro",
                 };
@@ -2400,6 +2455,8 @@ impl App {
         };
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
         let mut u = UiCtx {
+            map_edit: self.map_edit,
+            map_sel: self.map_sel,
             p: &mut self.p,
             sig: &self.sig,
             status: &self.status,
@@ -2555,6 +2612,43 @@ impl ApplicationHandler for App {
             // só a janela do painel fecha o Pulso
             WindowEvent::CloseRequested if is_ctrl => self.shutdown(el),
             WindowEvent::Focused(f) if is_ctrl => self.ctrl_focused = *f,
+            // editor do mapping: o cursor sobre a janela do projetor, em 0..1
+            WindowEvent::CursorMoved { position, .. } if !is_ctrl => {
+                let s = g.out.window.inner_size();
+                let p = [(position.x as f32 / s.width.max(1) as f32).clamp(0.0, 1.0), (position.y as f32 / s.height.max(1) as f32).clamp(0.0, 1.0)];
+                self.out_cursor = p;
+                if let Some((i, corner, last)) = self.map_drag {
+                    if let Some(sf) = self.p.room.surfaces.get_mut(i) {
+                        match corner {
+                            Some(k) => sf.quad[k] = p,
+                            None => {
+                                let d = [p[0] - last[0], p[1] - last[1]];
+                                for c in &mut sf.quad {
+                                    c[0] += d[0];
+                                    c[1] += d[1];
+                                }
+                            }
+                        }
+                    }
+                    self.map_drag = Some((i, corner, p));
+                }
+            }
+            WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } if !is_ctrl && self.map_edit => {
+                if *state == ElementState::Pressed {
+                    let p = self.out_cursor;
+                    if let Some((i, k)) = self.p.room.pick_corner(p, 0.035) {
+                        self.map_sel = Some(i);
+                        self.map_drag = Some((i, Some(k), p));
+                    } else if let Some(i) = self.p.room.pick_surface(p) {
+                        self.map_sel = Some(i);
+                        self.map_drag = Some((i, None, p));
+                    } else {
+                        self.map_sel = None;
+                    }
+                } else if self.map_drag.take().is_some() {
+                    self.dirty = true;
+                }
+            }
             // miniatura sem borda: arrasta clicando nela
             WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Left, .. } if !is_ctrl && self.out_on.is_none() => {
                 let _ = g.out.window.drag_window();
