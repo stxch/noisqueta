@@ -288,6 +288,8 @@ pub struct App {
     quit: bool,
     /// Duração do último quadro (rastro independente do fps).
     frame_dt: f32,
+    /// Resolução interna dinâmica (T7).
+    dynres: crate::dynres::DynRes,
     /// Cópia pequena do visual para o preview no celular.
     grab: Option<crate::grab::Grab>,
     /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
@@ -424,6 +426,7 @@ impl App {
             upd_reopen: false,
             quit: false,
             frame_dt: 1.0 / 60.0,
+            dynres: crate::dynres::DynRes::new(Instant::now()),
             grab: None,
             cam_luma: 0.4,
             room_luma: None,
@@ -615,7 +618,8 @@ impl App {
         // sem projetor e sem gravar (miniatura ou escondida): ninguém vê em tela cheia,
         // então renderiza do tamanho do preview do painel (gravando, quem manda é a gravação)
         let (w, h) = if self.out_on.is_none() && self.p.output.window_mode != "janela" { (960, 540) } else { (w, h) };
-        (((w as f32) * self.p.q).round().max(2.0) as u32, ((h as f32) * self.p.q).round().max(2.0) as u32)
+        let q = self.p.q * if self.p.dyn_res { self.dynres.scale() } else { 1.0 };
+        (((w as f32) * q).round().max(2.0) as u32, ((h as f32) * q).round().max(2.0) as u32)
     }
 
     fn refresh_monitors(&mut self, el: &ActiveEventLoop) {
@@ -2000,7 +2004,9 @@ impl App {
             if let Some(r) = &self.rec {
                 // gravando: renderiza na resolução da gravação (funciona sem projetor;
                 // a janela de saída mostra o mesmo quadro escalado)
-                (r.opts.w, r.opts.h)
+                // o arquivo fica na resolução escolhida; o render interno pode descer
+                let k = if self.p.dyn_res { self.dynres.scale() } else { 1.0 };
+                (((r.opts.w as f32 * k) as u32).max(2) / 2 * 2, ((r.opts.h as f32 * k) as u32).max(2) / 2 * 2)
             } else if s.width > 0 && s.height > 0 {
                 self.render_size(s.width, s.height)
             } else {
@@ -2027,6 +2033,7 @@ impl App {
             }
         }
         let t_cpu = Instant::now();
+        let budget_ms = { let f = self.target_fps(); 1000.0 / if f > 0 { f as f32 } else { 60.0 } };
         let g = self.gpu.as_mut().unwrap();
         g.renderer.resize(rw, rh);
         let device = g.renderer.device().clone();
@@ -2076,6 +2083,11 @@ impl App {
                     _ => "gpu_outro",
                 };
                 self.tele.add(key, ms);
+                if key == "gpu_total" && self.p.dyn_res {
+                    if self.dynres.feed(Instant::now(), ms, budget_ms) {
+                        log::info!("resolução interna: {:.0}% (GPU no limite do quadro)", self.dynres.scale() * 100.0);
+                    }
+                }
             }
         }
         if let Some(st) = st {

@@ -232,6 +232,8 @@ pub struct Params {
     /// Resolução pedida às webcams (altura: 360, 540 ou 720) e fps.
     pub cam_h: u32,
     pub cam_fps: u32,
+    /// Baixa a resolução interna sozinho quando a placa de vídeo não dá conta.
+    pub dyn_res: bool,
 }
 
 /// Perfis de desempenho (metas a validar, não garantias).
@@ -520,6 +522,7 @@ impl Default for Params {
             perf: String::new(),
             cam_h: 720,
             cam_fps: 30,
+            dyn_res: true,
         }
     }
 }
