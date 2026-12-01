@@ -76,12 +76,14 @@ fn main() -> anyhow::Result<()> {
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // modos de linha de comando: no release (app de janela) liga ao console de quem chamou
-    if matches!(args.first().map(String::as_str), Some("--snapshot" | "--compare" | "--recuperar")) {
+    if matches!(args.first().map(String::as_str), Some("--snapshot" | "--compare" | "--recuperar" | "--poc-mapping")) {
         attach_console();
     }
     match args.first().map(String::as_str) {
         Some("--snapshot") => return snapshot::run(&args[1..]),
         Some("--compare") => return snapshot::compare(&args[1..]),
+        // prova de custo do Room Mapping (não usada pelo app)
+        Some("--poc-mapping") => return snapshot::poc_mapping(),
         // pulso --recuperar [pasta]: transforma gravações interrompidas em MP4
         Some("--recuperar") => {
             let dir = args.get(1).map(std::path::PathBuf::from).unwrap_or_else(recorder::default_folder);

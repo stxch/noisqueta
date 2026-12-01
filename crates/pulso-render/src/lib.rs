@@ -11,6 +11,7 @@
 pub mod rec;
 pub mod safety;
 pub mod timer;
+pub mod poc_mapping;
 pub mod uniforms;
 
 use pulso_core::ThemeId;

@@ -246,6 +246,28 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Room Mapping, Fase 0: custo de projetar o quadro em 1, 3 e 6 superfícies
+/// com perspectiva + segundo limitador de flash, a 1080p, com uma imagem de
+/// câmera e o tema Analógico (pesado).
+pub fn poc_mapping() -> Result<()> {
+    let (device, queue, info) = headless_device()?;
+    println!("GPU: {} ({:?})", info.name, info.backend);
+    let mut r = Renderer::new(device, queue, 1920, 1080)?;
+    let img = image::RgbaImage::from_pixel(1280, 720, image::Rgba([90, 70, 110, 255]));
+    r.set_media_rgba(1280, 720, img.as_raw());
+    let vis = crate::vis::Vis { t: 3.0, ..Default::default() };
+    let sig = pulso_core::Signals { bass: 0.6, mid: 0.5, high: 0.4, beat: 0.5, ..Default::default() };
+    for theme in [ThemeId::Xerox, ThemeId::Analog] {
+        let p = Params::default().params_of(theme);
+        let frame = Frame { theme, tu: vis.theme_uniforms(&sig, &p, false, 0.0), ou: vis.out_uniforms(&sig, &p, &pulso_midi::Ms::default()), tr: None, safety: SafetyFrame::default() };
+        for n in [1usize, 3, 6] {
+            let (off, on) = pulso_render::poc_mapping::bench(&mut r, &frame, n, 60)?;
+            println!("{:<7} {n} superfície(s): sem mapping {off:.2} ms · com mapping {on:.2} ms · custo {:.2} ms por quadro", theme.key(), on - off);
+        }
+    }
+    Ok(())
+}
+
 /// Benchmark curto da primeira abertura (T10): tema pesado (Analógico) e uma
 /// transição a 1080p num device só para isso, ~2–3 s. Devolve (ms por
 /// quadro do tema, ms por quadro da transição, vídeo integrado?, nome da GPU).
