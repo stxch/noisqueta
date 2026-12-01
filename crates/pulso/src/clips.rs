@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 pub struct Event {
     /// Segundos desde o começo da gravação.
     pub t: f32,
-    /// "drop", "buildup", "tema:<nome>", "camera:<nome>".
+    /// "drop", "buildup", "tema:<nome>", "camera:<nome>", "marca" (o DJ marcou).
     pub kind: String,
 }
 
@@ -28,10 +28,19 @@ pub struct ClipOpts {
     pub themes: Vec<String>,
 }
 
-/// Escolhe até `max` inícios de corte: drops espaçados de pelo menos o
-/// tamanho do corte; sem drop, momentos a 30%, 55% e 80% do set.
+/// Escolhe os inícios de corte. Primeiro os momentos que o DJ marcou (tecla
+/// M ou botão MARCAR; o corte fica com o momento no meio, até 8 marcas),
+/// depois até `max` drops espaçados de pelo menos o tamanho do corte; sem
+/// nada disso, momentos a 30%, 55% e 80% do set.
 pub fn pick_starts(events: &[Event], total: f32, secs: f32, max: usize) -> Vec<f32> {
     let lead = 1.5;
+    let mut marks: Vec<f32> = Vec::new();
+    for e in events.iter().filter(|e| e.kind == "marca") {
+        let s = (e.t - secs * 0.5).clamp(0.0, (total - secs).max(0.0));
+        if marks.len() < 8 && marks.iter().all(|&o| (o - s).abs() >= secs * 0.5) {
+            marks.push(s);
+        }
+    }
     let mut out: Vec<f32> = Vec::new();
     for e in events.iter().filter(|e| e.kind == "drop") {
         let s = (e.t - lead).max(0.0);
@@ -53,7 +62,10 @@ pub fn pick_starts(events: &[Event], total: f32, secs: f32, max: usize) -> Vec<f
         }
         out.truncate(max);
     }
-    out
+    // marcas primeiro; drops que caem em cima de uma marca saem
+    out.retain(|&d| marks.iter().all(|&m| (m - d).abs() >= secs * 0.5));
+    marks.extend(out);
+    marks
 }
 
 pub fn hashtags(o: &ClipOpts) -> String {
@@ -155,6 +167,14 @@ mod tests {
         for w in s.windows(2) {
             assert!(w[1] - w[0] >= 15.0);
         }
+    }
+
+    #[test]
+    fn marca_do_dj_vira_corte_com_o_momento_no_meio() {
+        let e = vec![ev(100.0, "marca"), ev(101.0, "drop"), ev(300.0, "drop")];
+        let s = pick_starts(&e, 600.0, 30.0, 3);
+        assert!((s[0] - 85.0).abs() < 0.01, "marca no meio do corte: {s:?}");
+        assert_eq!(s.len(), 2, "o drop colado na marca não vira outro corte: {s:?}");
     }
 
     #[test]

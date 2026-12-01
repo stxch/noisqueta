@@ -70,6 +70,9 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const id = localStorage.nqtId || (localStorage.nqtId = Math.random().toString(36).slice(2, 10));
+// senha do QR: vem no endereço e fica guardada no celular
+const K = new URLSearchParams(location.search).get('k') || localStorage.nqtK || '';
+if (K) localStorage.nqtK = K;
 let role = localStorage.nqtRole || 'principal';
 let facing = localStorage.nqtFacing || 'environment';
 let devId = localStorage.nqtDev || '';
@@ -133,19 +136,22 @@ async function loop() {
   // até 2 quadros a caminho ao mesmo tempo, ~25 por segundo, sem esperar a
   // resposta para capturar o próximo (o atraso da rede não derruba os fps)
   const v = $('#v');
-  let sent = 0, t0 = performance.now(), fails = 0, inflight = 0, last = 0;
+  let sent = 0, t0 = performance.now(), fails = 0, inflight = 0, last = 0, rtt = 60;
   const W = 768;
   const send = (blob) => {
     inflight++;
-    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular' });
+    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular', k: K });
+    const t0r = performance.now();
     fetch('/frame?' + q, { method: 'POST', body: blob, cache: 'no-store', keepalive: false })
-      .then(r => { if (!r.ok) throw new Error(r.status); sent++; fails = 0; })
+      .then(r => { if (r.status === 403) { st('Senha errada: leia de novo o QR code do NOISQUETA.'); running = false; return; } if (!r.ok) throw new Error(r.status); sent++; fails = 0; rtt = rtt * 0.8 + (performance.now() - t0r) * 0.2; })
       .catch(() => { fails++; st('Sem conexão com o notebook (' + fails + '). Confira se está no mesmo Wi-Fi.'); })
       .finally(() => { inflight--; });
   };
   while (running) {
     const now = performance.now();
-    if (v.videoWidth && inflight < 2 && now - last >= 38) {
+    // rede lenta: manda menos quadros (25 → 15 → 10 por segundo) em vez de acumular atraso
+    const gap = rtt > 250 ? 100 : rtt > 120 ? 66 : 38;
+    if (v.videoWidth && inflight < 2 && now - last >= gap) {
       last = now;
       const h = Math.round(W * v.videoHeight / v.videoWidth);
       if (canvas.width !== W || canvas.height !== h) { canvas.width = W; canvas.height = h; }
@@ -177,7 +183,7 @@ $('#rec').onclick = async () => {
     const blob = new Blob(chunks, { type: rec.mimeType }); rec = null;
     st('Mandando a gravação (' + (blob.size / 1e6).toFixed(0) + ' MB) para o notebook…');
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
-    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular', ext });
+    const q = new URLSearchParams({ id, role, name: $('#name').value || 'celular', ext, k: K });
     try { const r = await fetch('/upload?' + q, { method: 'POST', body: blob }); st(r.ok ? 'Gravação salva no notebook, na pasta das gravações.' : 'O notebook recusou a gravação (' + r.status + ').'); }
     catch (e) { st('Falhou ao mandar a gravação. Ela não foi salva no notebook.'); }
   };

@@ -35,7 +35,8 @@ pub struct PhoneFrame {
 type Phones = Arc<Mutex<HashMap<String, PhoneFrame>>>;
 
 pub struct PhoneServer {
-    /// Endereço para abrir no celular (https://<ip>:47800/).
+    /// Endereço para abrir no celular, com a senha (https://<ip>:47800/?k=…).
+    /// Sem a senha o servidor recusa quadros, gravações e o preview.
     pub url: String,
     phones: Phones,
     /// Gravações recebidas dos celulares (caminhos), para o painel mostrar.
@@ -60,10 +61,33 @@ pub type Preview = Arc<Mutex<PreviewState>>;
 const VIEW: &str = r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NOISQUETA · preview</title>
 <style>html,body{margin:0;background:#000;color:#bbb;font:14px system-ui;height:100%}img{width:100%;height:100%;object-fit:contain;display:block}#s{position:fixed;left:8px;top:6px;opacity:.6}</style></head>
 <body><img id="v" alt=""><div id="s">NOISQUETA · preview</div><script>
-const v=document.getElementById('v'),s=document.getElementById('s');let url=null;
-async function loop(){for(;;){try{const r=await fetch('/ver.jpg?t='+Date.now(),{cache:'no-store'});if(r.status===200){const b=await r.blob();const u=URL.createObjectURL(b);v.src=u;if(url)URL.revokeObjectURL(url);url=u;s.textContent='';}else{s.textContent='esperando o visual…';await new Promise(f=>setTimeout(f,500));}}catch(e){s.textContent='sem conexão…';await new Promise(f=>setTimeout(f,1000));}await new Promise(f=>setTimeout(f,80));}}
+const v=document.getElementById('v'),s=document.getElementById('s');let url=null;const K=new URLSearchParams(location.search).get('k')||'';
+async function loop(){for(;;){try{const r=await fetch('/ver.jpg?k='+K+'&t='+Date.now(),{cache:'no-store'});if(r.status===403){s.textContent='sem a senha: abra pelo link do NOISQUETA';await new Promise(f=>setTimeout(f,3000));}else if(r.status===200){const b=await r.blob();const u=URL.createObjectURL(b);v.src=u;if(url)URL.revokeObjectURL(url);url=u;s.textContent='';}else{s.textContent='esperando o visual…';await new Promise(f=>setTimeout(f,500));}}catch(e){s.textContent='sem conexão…';await new Promise(f=>setTimeout(f,1000));}await new Promise(f=>setTimeout(f,80));}}
 loop();document.body.onclick=()=>document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
 </script></body></html>"#;
+
+/// Senha da câmera do celular: fica guardada (o celular que já leu o QR
+/// continua entrando) e só quem leu o QR a tem.
+fn token(dir: &Path) -> String {
+    let p = dir.join("camera-token.txt");
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        let t = t.trim().to_string();
+        if t.len() >= 16 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return t;
+        }
+    }
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for i in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&p, &out);
+    out
+}
 
 /// IP desta máquina na rede local (o da rota padrão).
 pub fn lan_ip() -> Option<String> {
@@ -139,6 +163,7 @@ impl PhoneServer {
     pub fn start(cert_dir: &Path, upload_dir: PathBuf) -> Result<Self> {
         let ip = lan_ip().ok_or_else(|| anyhow!("sem rede local (conecte o notebook no Wi-Fi)"))?;
         let (certificate, private_key) = cert(cert_dir, &ip)?;
+        let token = Arc::new(token(cert_dir));
         let server = tiny_http::Server::https(("0.0.0.0", PORT), tiny_http::SslConfig { certificate, private_key })
             .map_err(|e| anyhow!("abrir a porta {PORT}: {e}"))?;
         let server = Arc::new(server);
@@ -146,11 +171,11 @@ impl PhoneServer {
         let uploads: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let preview: Preview = Arc::default();
         for k in 0..4 {
-            let (s, p, u, dir, pv) = (server.clone(), phones.clone(), uploads.clone(), upload_dir.clone(), preview.clone());
-            std::thread::Builder::new().name(format!("noisqueta-cam-{k}")).spawn(move || serve(s, p, u, dir, pv))?;
+            let (s, p, u, dir, pv, tk) = (server.clone(), phones.clone(), uploads.clone(), upload_dir.clone(), preview.clone(), token.clone());
+            std::thread::Builder::new().name(format!("noisqueta-cam-{k}")).spawn(move || serve(s, p, u, dir, pv, tk))?;
         }
         log::info!("câmera do celular: https://{ip}:{PORT}/");
-        Ok(Self { url: format!("https://{ip}:{PORT}/"), phones, uploads, preview, _server: server })
+        Ok(Self { url: format!("https://{ip}:{PORT}/?k={token}"), phones, uploads, preview, _server: server })
     }
 
     /// Celulares que mandaram imagem nos últimos `secs` segundos.
@@ -203,12 +228,18 @@ impl PhoneServer {
     }
 }
 
-fn serve(s: Arc<tiny_http::Server>, phones: Phones, uploads: Arc<Mutex<Vec<PathBuf>>>, dir: PathBuf, preview: Preview) {
+fn serve(s: Arc<tiny_http::Server>, phones: Phones, uploads: Arc<Mutex<Vec<PathBuf>>>, dir: PathBuf, preview: Preview, token: Arc<String>) {
     let html = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap();
     loop {
         let Ok(mut rq) = s.recv() else { return };
         let url = rq.url().to_string();
         let path = url.split('?').next().unwrap_or("/");
+        // quadros, gravações e o preview só com a senha do QR
+        let needs_key = matches!(path, "/frame" | "/upload" | "/ver.jpg");
+        if needs_key && query(&url).get("k").map(String::as_str) != Some(token.as_str()) {
+            let _ = rq.respond(tiny_http::Response::empty(403));
+            continue;
+        }
         let resp = match (rq.method(), path) {
             (tiny_http::Method::Get, "/") | (tiny_http::Method::Get, "/index.html") => {
                 let _ = rq.respond(tiny_http::Response::from_string(PAGE).with_header(html.clone()));

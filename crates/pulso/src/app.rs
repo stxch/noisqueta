@@ -1262,6 +1262,16 @@ impl App {
         self.cam_force = true;
     }
 
+    /// Marca o momento (tecla M / botão): vira um corte 9:16 depois do set.
+    fn mark_moment(&mut self) {
+        if self.rec.is_some() {
+            self.rec_event("marca".into());
+            self.flash_msg("Momento marcado: vira um corte quando a gravação parar.");
+        } else {
+            self.flash_msg("Marcar momento só funciona gravando (REC).");
+        }
+    }
+
     fn set_blackout(&mut self, on: bool) {
         self.blackout_on = on;
         self.flash_msg(if on { "Blackout: tela escurecendo (B volta)." } else { "Blackout desligado." });
@@ -1591,6 +1601,7 @@ impl App {
             }
             Action::SetAnalyze => self.analysis_start(),
             Action::PhraseSync => self.tr.phrase_sync(),
+            Action::Mark => self.mark_moment(),
             Action::OutputMode(m) => {
                 self.p.output.window_mode = m;
                 self.apply_output();
@@ -1736,6 +1747,7 @@ impl App {
             KeyCode::KeyP => self.panic(),
             KeyCode::KeyT => self.set_hold(!self.hold),
             KeyCode::KeyG => self.tr.phrase_sync(),
+            KeyCode::KeyM => self.mark_moment(),
             KeyCode::KeyN if self.p.blocks.enabled => {
                 let n = self.p.blocks.cur + 1;
                 self.block_enter(n);

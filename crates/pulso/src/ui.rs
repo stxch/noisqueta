@@ -720,7 +720,7 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     });
                 });
                 ui.horizontal(|ui| {
-                    let ver = format!("{url}ver");
+                    let ver = url.replacen("/?k=", "/ver?k=", 1);
                     ui.label(RichText::new("ver o visual no celular:").small().color(DIM));
                     ui.label(RichText::new(&ver).monospace().color(CH));
                     if ui.small_button("copiar").on_hover_text("Abra este endereço no celular (mesmo Wi-Fi) para usar como preview. Toque na tela para tela cheia.").clicked() {
@@ -754,6 +754,9 @@ fn live_controls(ui: &mut egui::Ui, u: &mut UiCtx) {
         }
         if btn(ui, "Travar (T)", u.hold, CH, "Nada muda sozinho (tema, mídia, tema no drop); o visual continua reagindo ao som.") {
             u.actions.push(Action::Hold);
+        }
+        if btn(ui, "MARCAR (M)", false, Color32::from_rgb(0xff, 0xc2, 0x1f), "Gravando: marca este momento. Depois do set ele vira um corte 9:16 com o momento no meio.") {
+            u.actions.push(Action::Mark);
         }
     });
     ui.horizontal(|ui| {
@@ -978,6 +981,7 @@ pub enum Action {
     OverlayPick,
     PhraseSync,
     UpdateNow,
+    Mark,
     CamsReopen,
     OutputMode(String),
     ProfileApply(Box<pulso_core::share::Profile>),
