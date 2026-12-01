@@ -978,6 +978,7 @@ pub enum Action {
     OverlayPick,
     PhraseSync,
     UpdateNow,
+    CamsReopen,
     OutputMode(String),
     ProfileApply(Box<pulso_core::share::Profile>),
     Msg(String),
@@ -1726,14 +1727,15 @@ fn panel(ui: &mut egui::Ui, u: &mut UiCtx) {
                     }
                 }
             });
-            if ui
-                .button("Modo Lite")
-                .on_hover_text("Para notebooks com vídeo integrado: qualidade média e até 60 fps estáveis.")
-                .clicked()
-            {
-                u.p.q = 0.75;
-                u.p.output.max_fps = 60;
-                u.actions.push(Action::QualityChanged);
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("desempenho:").small().color(DIM));
+            for pp in pulso_core::params::PERF.iter() {
+                if ui.selectable_label(u.p.perf == pp.key, pp.name).on_hover_text(pp.desc).clicked() {
+                    u.p.apply_perf(pp.key);
+                    u.actions.push(Action::QualityChanged);
+                    u.actions.push(Action::CamsReopen);
+                }
             }
         });
         let saida = match u.out_monitor {

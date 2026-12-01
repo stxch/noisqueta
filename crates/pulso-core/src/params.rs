@@ -227,6 +227,44 @@ pub struct Params {
     pub overlay: OverlayConfig,
     /// Brilho, contraste e reação à luz do ambiente.
     pub look: LookConfig,
+    /// Perfil de desempenho: "economy", "balanced", "performance" ou "" (manual).
+    pub perf: String,
+    /// Resolução pedida às webcams (altura: 360, 540 ou 720) e fps.
+    pub cam_h: u32,
+    pub cam_fps: u32,
+}
+
+/// Perfis de desempenho (metas a validar, não garantias).
+pub struct PerfProfile {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+    /// escala do render, fps máximo da saída, gravação (altura, fps), webcams (altura, fps)
+    pub q: f32,
+    pub fps: u32,
+    pub rec: (u32, u32),
+    pub cam: (u32, u32),
+}
+
+pub const PERF: [PerfProfile; 3] = [
+    PerfProfile { key: "economy", name: "Economy", desc: "Notebook só com vídeo integrado: render a 67%, 30 fps, grava 720p30, webcams 540p a 24 fps.", q: 0.67, fps: 30, rec: (720, 30), cam: (540, 24) },
+    PerfProfile { key: "balanced", name: "Balanced", desc: "Integrado mais forte (Iris Xe, Radeon recente): render a 85%, 30 fps, grava 1080p30, webcams 720p30.", q: 0.85, fps: 30, rec: (1080, 30), cam: (720, 30) },
+    PerfProfile { key: "performance", name: "Performance", desc: "Placa de vídeo dedicada: render 100%, 60 fps, grava 1080p60, webcams 720p30.", q: 1.0, fps: 60, rec: (1080, 60), cam: (720, 30) },
+];
+
+impl Params {
+    /// Aplica um perfil de desempenho.
+    pub fn apply_perf(&mut self, key: &str) {
+        if let Some(pp) = PERF.iter().find(|x| x.key == key) {
+            self.perf = pp.key.into();
+            self.q = pp.q;
+            self.output.max_fps = pp.fps;
+            self.rec.height = pp.rec.0;
+            self.rec.fps = pp.rec.1;
+            self.cam_h = pp.cam.0;
+            self.cam_fps = pp.cam.1;
+        }
+    }
 }
 
 /// Ajuste de imagem. O automático lê a luz do lugar pelas câmeras.
@@ -479,6 +517,9 @@ impl Default for Params {
             auto_update: true,
             overlay: Default::default(),
             look: Default::default(),
+            perf: String::new(),
+            cam_h: 720,
+            cam_fps: 30,
         }
     }
 }

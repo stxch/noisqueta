@@ -136,6 +136,8 @@ pub struct Stream {
     pub cur: Vec<u8>,
     pub frames: u64,
     pub ended: bool,
+    /// Quadros em NV12 (Y w×h + UV intercalado w×h/2), não RGBA.
+    pub nv12: bool,
 }
 
 pub enum Input<'a> {
@@ -149,6 +151,17 @@ impl Stream {
     /// `live`: câmera (descarta quadros velhos); arquivo segura a decodificação
     /// até o app consumir (o ritmo é do app, que acelera com o grave).
     pub fn open(input: Input, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::open_fmt(input, w, h, fps, false)
+    }
+
+    /// Câmera em NV12 (a GPU converte a cor): sem a conversão para RGBA no
+    /// processador e 62% menos bytes por quadro. `fps` > 0 limita os quadros.
+    pub fn open_camera_nv12(name: &str, w: u32, h: u32, fps: f64) -> Result<Self> {
+        Self::open_fmt(Input::Camera(name), w, h, fps, true)
+    }
+
+    fn open_fmt(input: Input, w: u32, h: u32, fps: f64, nv12: bool) -> Result<Self> {
+        let (w, h) = ((w / 2 * 2).max(2), (h / 2 * 2).max(2));
         let ff = ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado (instale com: winget install Gyan.FFmpeg)"))?;
         let mut c = cmd(&ff);
         c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
@@ -167,10 +180,11 @@ impl Stream {
                 .arg(format!("video={name}"));
             }
         }
-        c.args(["-an", "-sn", "-vf", &format!("scale={w}:{h}:flags=bilinear"), "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
+        let vf = if nv12 && fps > 0.0 { format!("fps={fps},scale={w}:{h}:flags=bilinear") } else { format!("scale={w}:{h}:flags=bilinear") };
+        c.args(["-an", "-sn", "-vf", &vf, "-pix_fmt", if nv12 { "nv12" } else { "rgba" }, "-f", "rawvideo", "-"]);
         let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("abrir ffmpeg")?;
         let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("sem stdout"))?;
-        let size = (w * h * 4) as usize;
+        let size = if nv12 { (w * h * 3 / 2) as usize } else { (w * h * 4) as usize };
         let (tx, rx) = sync_channel::<Vec<u8>>(2);
         let (pool_tx, pool_rx) = sync_channel::<Vec<u8>>(4);
         for _ in 0..3 {
@@ -205,7 +219,7 @@ impl Stream {
                     }
                 }
             })?;
-        Ok(Self { child, rx, pool_tx, w, h, fps, cur: vec![0u8; size], frames: 0, ended: false })
+        Ok(Self { child, rx, pool_tx, w, h, fps, cur: vec![0u8; size], frames: 0, ended: false, nv12 })
     }
 
     /// Pega o próximo quadro, se houver. Devolve `true` se `cur` mudou.

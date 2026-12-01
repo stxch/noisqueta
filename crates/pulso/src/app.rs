@@ -964,6 +964,8 @@ impl App {
             let x = self.p.set.xml.clone();
             self.load_xml(&x, false);
         }
+        self.rig.cam_h = self.p.cam_h;
+        self.rig.cam_fps = self.p.cam_fps;
         for (name, role) in self.p.cams.webcams.clone() {
             if let Err(e) = self.rig.add_webcam(&name, role) {
                 log::warn!("webcam {name}: {e:#}");
@@ -1551,6 +1553,24 @@ impl App {
                 self.apply_output();
                 self.dirty = true;
             }
+            Action::CamsReopen => {
+                // perfil novo: reabre as webcams na resolução/fps dele
+                self.rig.cam_h = self.p.cam_h;
+                self.rig.cam_fps = self.p.cam_fps;
+                let open: Vec<(String, pulso_core::director::Role)> = self.rig.cams.iter().filter(|c| !c.is_phone).map(|c| (c.key.clone(), c.role)).collect();
+                for (k, _) in &open {
+                    if let Some(i) = self.rig.cams.iter().position(|c| !c.is_phone && &c.key == k) {
+                        self.rig.remove(i);
+                    }
+                }
+                for (k, r) in open {
+                    if let Err(e) = self.rig.add_webcam(&k, r) {
+                        log::warn!("webcam {k}: {e}");
+                    }
+                }
+                self.cam_force = true;
+                self.dirty = true;
+            }
             Action::UpdateNow => {
                 self.upd_reopen = true;
                 self.quit = true;
@@ -1832,12 +1852,20 @@ impl App {
             let empty = self.media.cur.is_none();
             if cam_mode {
                 let i = self.director.cur.min(self.rig.cams.len().saturating_sub(1));
-                if let Some((w, h, px)) = self.rig.take_frame(i, self.cam_force) {
+                if let Some((w, h, px, nv12)) = self.rig.take_frame(i, self.cam_force) {
                     // luz média da imagem (1 pixel a cada 97): exposição e luz do lugar
                     let (mut sum, mut n) = (0.0f32, 0u32);
-                    for c in px.chunks_exact(4).step_by(97) {
-                        sum += (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
-                        n += 1;
+                    if nv12 {
+                        // NV12: o plano Y já é a luz (faixa limitada 16–235)
+                        for &y in px[..(w * h) as usize].iter().step_by(97) {
+                            sum += ((y as f32 - 16.0) / 219.0).clamp(0.0, 1.0);
+                            n += 1;
+                        }
+                    } else {
+                        for c in px.chunks_exact(4).step_by(97) {
+                            sum += (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                            n += 1;
+                        }
                     }
                     if n > 0 {
                         let l = sum / n as f32;
@@ -1845,7 +1873,11 @@ impl App {
                         let r = self.room_luma.get_or_insert(l);
                         *r += (l - *r) * 0.01;
                     }
-                    g.renderer.set_media_rgba(w, h, px);
+                    if nv12 {
+                        g.renderer.set_media_nv12(w, h, px);
+                    } else {
+                        g.renderer.set_media_rgba(w, h, px);
+                    }
                     self.cam_force = false;
                 }
             } else if let Some(f) = self.media.tick(dt, rate) {
@@ -1979,7 +2011,7 @@ impl App {
                 .filter(|&i| i != cur && self.rig.cams[i].alive())
                 .max_by_key(|&i| (self.rig.cams[i].role == pulso_core::director::Role::Ddj) as u8);
             if let Some(g) = self.gpu.as_mut() {
-                if let Some((w, h, px)) = second.and_then(|i| self.rig.frame(i)) {
+                if let Some((w, h, px)) = second.and_then(|i| self.rig.frame_rgba(i)) {
                     g.renderer.rec_set_pip(w, h, px);
                 } else if let Some(f) = self.media.cam_frame() {
                     g.renderer.rec_set_pip(f.w, f.h, f.rgba);

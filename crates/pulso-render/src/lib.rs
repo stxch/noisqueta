@@ -204,6 +204,7 @@ pub struct Renderer {
     media: Target,
     media_size: [f32; 2],
     has_media: bool,
+    media_nv12: bool,
     g: Groups,
     cur: usize,
     rec: Option<rec::Rec>,
@@ -317,6 +318,7 @@ impl Renderer {
             media,
             media_size: [1.0, 1.0],
             has_media: false,
+            media_nv12: false,
             g,
             cur: 0,
             rec: None,
@@ -419,7 +421,7 @@ impl Renderer {
         if w == 0 || h == 0 || w > max || h > max || rgba.len() < (w * h * 4) as usize {
             return;
         }
-        if self.media.tex.width() != w || self.media.tex.height() != h || !self.has_media {
+        if self.media.tex.width() != w || self.media.tex.height() != h || self.media.tex.format() != FORMAT || !self.has_media {
             self.media = target(&self.device, w, h, "media", wgpu::TextureUsages::COPY_DST);
             self.rebuild_bind_groups();
         }
@@ -431,6 +433,41 @@ impl Renderer {
         );
         self.media_size = [w as f32, h as f32];
         self.has_media = true;
+        self.media_nv12 = false;
+    }
+
+    /// Quadro NV12 (câmera): uma textura R8 com o Y em cima e o UV intercalado
+    /// embaixo; o shader converte para RGB (BT.601, faixa limitada).
+    pub fn set_media_nv12(&mut self, w: u32, h: u32, nv12: &[u8]) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let th = h * 3 / 2;
+        if w == 0 || h == 0 || w > max || th > max || nv12.len() < (w * th) as usize {
+            return;
+        }
+        if self.media.tex.width() != w || self.media.tex.height() != th || self.media.tex.format() != wgpu::TextureFormat::R8Unorm || !self.has_media {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("media-nv12"),
+                size: wgpu::Extent3d { width: w, height: th, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            self.media = Target { tex, view };
+            self.rebuild_bind_groups();
+        }
+        self.queue.write_texture(
+            self.media.tex.as_image_copy(),
+            nv12,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: None },
+            wgpu::Extent3d { width: w, height: th, depth_or_array_layers: 1 },
+        );
+        self.media_size = [w as f32, h as f32];
+        self.has_media = true;
+        self.media_nv12 = true;
     }
 
     /// Logo por cima do visual (PNG do DJ ou escudo), RGBA8.
@@ -451,7 +488,7 @@ impl Renderer {
         let mut tu = *tu;
         tu.res = [self.w as f32, self.h as f32];
         tu.texres = self.media_size;
-        tu.has = if self.has_media { 1.0 } else { 0.0 };
+        tu.has = if !self.has_media { 0.0 } else if self.media_nv12 { 2.0 } else { 1.0 };
         tu
     }
 

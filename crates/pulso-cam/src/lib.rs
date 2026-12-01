@@ -9,7 +9,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use pulso_core::director::{CamInfo, Role};
-use pulso_media::ffmpeg::{Input, Stream};
+use pulso_media::ffmpeg::Stream;
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::UdpSocket;
@@ -340,6 +340,8 @@ pub struct Cam {
     pub w: u32,
     pub h: u32,
     pub buf: Vec<u8>,
+    /// `buf` está em NV12 (webcam) em vez de RGBA (celular).
+    pub nv12: bool,
     seq: u64,
     pub frames: u64,
     last_new: Option<Instant>,
@@ -357,6 +359,10 @@ pub struct Rig {
     pub phones: Option<PhoneServer>,
     /// Câmera cujo quadro mudou desde a última leitura (para subir para a GPU).
     dirty: Vec<bool>,
+    /// Altura e fps pedidos às webcams (perfil de desempenho). 0 = 720p30.
+    pub cam_h: u32,
+    pub cam_fps: u32,
+    pip_rgba: Vec<u8>,
 }
 
 impl Rig {
@@ -364,7 +370,9 @@ impl Rig {
         if self.cams.iter().any(|c| !c.is_phone && c.key == name) {
             return Ok(());
         }
-        let s = Stream::open(Input::Camera(name), 1280, 720, 30.0)?;
+        let h = if self.cam_h == 0 { 720 } else { self.cam_h.clamp(240, 1080) };
+        let fps = if self.cam_fps == 0 { 30 } else { self.cam_fps };
+        let s = Stream::open_camera_nv12(name, h * 16 / 9, h, fps as f64)?;
         self.cams.push(Cam {
             label: name.to_string(),
             role,
@@ -373,6 +381,7 @@ impl Rig {
             w: s.w,
             h: s.h,
             buf: Vec::new(),
+            nv12: s.nv12,
             feed: Feed::Webcam(s),
             seq: 0,
             frames: 0,
@@ -405,6 +414,7 @@ impl Rig {
                         w: 0,
                         h: 0,
                         buf: Vec::new(),
+                        nv12: false,
                         seq: 0,
                         frames: 0,
                         last_new: None,
@@ -420,8 +430,12 @@ impl Rig {
                     if g {
                         c.w = s.w;
                         c.h = s.h;
-                        c.buf.clear();
-                        c.buf.extend_from_slice(&s.cur);
+                        c.nv12 = s.nv12;
+                        // troca os buffers em vez de copiar 1–3 MB por quadro
+                        std::mem::swap(&mut c.buf, &mut s.cur);
+                        if s.cur.len() != c.buf.len() {
+                            s.cur = vec![0u8; c.buf.len()];
+                        }
                     }
                     g
                 }
@@ -451,20 +465,45 @@ impl Rig {
     }
 
     /// Quadro da câmera `i` se mudou desde a última chamada (ou `force`).
-    pub fn take_frame(&mut self, i: usize, force: bool) -> Option<(u32, u32, &[u8])> {
+    /// Quadro novo da câmera `i`: (largura, altura, bytes, é NV12).
+    pub fn take_frame(&mut self, i: usize, force: bool) -> Option<(u32, u32, &[u8], bool)> {
         let c = self.cams.get(i)?;
         let d = self.dirty.get_mut(i)?;
         if (!*d && !force) || c.buf.is_empty() || c.w == 0 {
             return None;
         }
         *d = false;
-        Some((c.w, c.h, &c.buf))
+        Some((c.w, c.h, &c.buf, c.nv12))
     }
 
-    /// Quadro atual de uma câmera (picture-in-picture), sem mexer no "mudou".
-    pub fn frame(&self, i: usize) -> Option<(u32, u32, &[u8])> {
-        let c = self.cams.get(i)?;
-        (!c.buf.is_empty() && c.w > 0).then_some((c.w, c.h, &c.buf[..]))
+    /// Quadro atual de uma câmera em RGBA (picture-in-picture), sem mexer no
+    /// "mudou". Webcam em NV12 vira RGBA pela metade da resolução (barato:
+    /// o PiP ocupa 1/4 da largura do vídeo).
+    pub fn frame_rgba(&mut self, i: usize) -> Option<(u32, u32, &[u8])> {
+        let c = self.cams.get_mut(i)?;
+        if c.buf.is_empty() || c.w == 0 {
+            return None;
+        }
+        if !c.nv12 {
+            return Some((c.w, c.h, &c.buf[..]));
+        }
+        let (w, h) = (c.w as usize, c.h as usize);
+        let (ow, oh) = (w / 2, h / 2);
+        let out = &mut self.pip_rgba;
+        out.resize(ow * oh * 4, 255);
+        for y in 0..oh {
+            for x in 0..ow {
+                let yy = c.buf[(y * 2) * w + x * 2] as f32;
+                let ci = w * h + y * w + x * 2;
+                let (cb, cr) = (c.buf[ci] as f32 - 128.0, c.buf[ci + 1] as f32 - 128.0);
+                let l = (yy - 16.0) * 1.164;
+                let o = (y * ow + x) * 4;
+                out[o] = (l + 1.596 * cr).clamp(0.0, 255.0) as u8;
+                out[o + 1] = (l - 0.392 * cb - 0.813 * cr).clamp(0.0, 255.0) as u8;
+                out[o + 2] = (l + 2.017 * cb).clamp(0.0, 255.0) as u8;
+            }
+        }
+        Some((ow as u32, oh as u32, &self.pip_rgba[..]))
     }
 }
 

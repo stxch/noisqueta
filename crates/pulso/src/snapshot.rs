@@ -25,6 +25,8 @@ pub struct Snap {
     /// Lente: tipo, intensidade, dinamismo; e segundos desde o corte.
     pub lens: [f32; 4],
     pub cut_age: f32,
+    /// Sobe a imagem como NV12 (testa a câmera em NV12 sem ligar webcam).
+    pub nv12: bool,
     pub out: String,
     /// Transição: tema antigo, modo 0–8 e progresso linear 0..1.
     pub from: Option<ThemeId>,
@@ -79,6 +81,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
         drop_age: 1.0e4,
         lens: [0.0; 4],
         cut_age: 1.0e4,
+        nv12: false,
         out: "snapshots/snapshot.png".into(),
         from: None,
         mode: 0,
@@ -115,6 +118,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
             "--tens" => s.sig.tension = f(v()?)?,
             "--drop" => s.drop_age = f(v()?)?,
             "--cut" => s.cut_age = f(v()?)?,
+            "--nv12" => s.nv12 = true,
             "--lens" => {
                 let x = v()?;
                 for (i, n) in x.split(',').take(3).enumerate() {
@@ -187,7 +191,12 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if let Some(path) = &s.image {
         let img = image::open(path).with_context(|| format!("abrir {path}"))?.to_rgba8();
-        r.set_media_rgba(img.width(), img.height(), img.as_raw());
+        if s.nv12 {
+            let (w, h) = (img.width() / 2 * 2, img.height() / 2 * 2);
+            r.set_media_nv12(w, h, &rgba_to_nv12(img.as_raw(), img.width(), w, h));
+        } else {
+            r.set_media_rgba(img.width(), img.height(), img.as_raw());
+        }
     }
     let p = Params::default().params_of(s.theme);
     let vis = crate::vis::Vis { t: s.t, hue: s.hue, rot: s.rot, ..Default::default() };
@@ -230,4 +239,35 @@ pub fn run(args: &[String]) -> Result<()> {
     img.save(&s.out).with_context(|| format!("salvar {}", s.out))?;
     println!("salvo: {}", s.out);
     Ok(())
+}
+
+/// RGBA → NV12 (BT.601, faixa limitada), como o ffmpeg entrega a webcam.
+fn rgba_to_nv12(rgba: &[u8], stride_w: u32, w: u32, h: u32) -> Vec<u8> {
+    let (w, h, sw) = (w as usize, h as usize, stride_w as usize);
+    let mut out = vec![0u8; w * h * 3 / 2];
+    let px = |x: usize, y: usize| {
+        let o = (y * sw + x) * 4;
+        (rgba[o] as f32, rgba[o + 1] as f32, rgba[o + 2] as f32)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (r, g, b) = px(x, y);
+            out[y * w + x] = (16.0 + 0.257 * r + 0.504 * g + 0.098 * b).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let p = px(x * 2 + dx, y * 2 + dy);
+                r += p.0 / 4.0;
+                g += p.1 / 4.0;
+                b += p.2 / 4.0;
+            }
+            let o = w * h + y * w + x * 2;
+            out[o] = (128.0 - 0.148 * r - 0.291 * g + 0.439 * b).round().clamp(0.0, 255.0) as u8;
+            out[o + 1] = (128.0 + 0.439 * r - 0.368 * g - 0.071 * b).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
 }

@@ -96,6 +96,28 @@ fn lens_p(p_in: vec2f) -> vec3f {
   return vec3f(p, shade);
 }
 
+// NV12 na textura R8: Y nas linhas 0..h, UV intercalado nas h..1,5h.
+// Y com filtro bilinear feito à mão (textureLoad), UV no ponto mais perto.
+fn nv12_at(uv: vec2f) -> vec3f {
+  let w = i32(u.texres.x);
+  let h = i32(u.texres.y);
+  let f = clamp(uv, vec2f(0.0), vec2f(0.99999)) * u.texres - 0.5;
+  let i = vec2i(floor(f));
+  let t = fract(f);
+  let a = vec2i(clamp(i.x, 0, w - 1), clamp(i.y, 0, h - 1));
+  let b = vec2i(clamp(i.x + 1, 0, w - 1), clamp(i.y + 1, 0, h - 1));
+  let y00 = textureLoad(tex, vec2i(a.x, a.y), 0).r;
+  let y10 = textureLoad(tex, vec2i(b.x, a.y), 0).r;
+  let y01 = textureLoad(tex, vec2i(a.x, b.y), 0).r;
+  let y11 = textureLoad(tex, vec2i(b.x, b.y), 0).r;
+  let y = mix(mix(y00, y10, t.x), mix(y01, y11, t.x), t.y);
+  let c = vec2i(clamp(i32(f.x + 0.5), 0, w - 1) / 2 * 2, h + clamp(i32(f.y + 0.5), 0, h - 1) / 2);
+  let cb = textureLoad(tex, c, 0).r - 0.5;
+  let cr = textureLoad(tex, c + vec2i(1, 0), 0).r - 0.5;
+  let yl = (y - 0.0627) * 1.164;
+  return clamp(vec3f(yl + 1.596 * cr, yl - 0.392 * cb - 0.813 * cr, yl + 2.017 * cb), vec3f(0.0), vec3f(1.0));
+}
+
 fn src(p_in: vec2f) -> vec3f {
   if (u.has < 0.5) { return proc_(p_in); }
   let lp = lens_p(p_in);
@@ -107,6 +129,7 @@ fn src(p_in: vec2f) -> vec3f {
   uv = mir(uv + 0.5);
   uv.y = 1.0 - uv.y;
   let expo = select(1.0, u.lens.w, u.lens.w > 0.0);
+  if (u.has > 1.5) { return nv12_at(uv) * lp.z * expo; }
   return textureSampleLevel(tex, smp, uv, 0.0).rgb * lp.z * expo;
 }
 
