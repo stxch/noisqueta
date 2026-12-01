@@ -415,7 +415,7 @@ pub struct CamsConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CamLook {
-    /// 0 nenhuma, 1 olho de peixe, 2 câmera 360, 3 espelho de ônibus.
+    /// 0 nenhuma, 1 olho de peixe, 2 câmera 360, 3 espelho de ônibus, 4 0.5x.
     pub lens: u8,
     pub amount: f32,
     /// Tema que entra junto com esta câmera ("" = o tema do momento).
@@ -423,7 +423,7 @@ pub struct CamLook {
 }
 
 impl CamLook {
-    pub const LENSES: [&'static str; 4] = ["sem lente", "olho de peixe", "câmera 360", "espelho de ônibus"];
+    pub const LENSES: [&'static str; 5] = ["sem lente", "olho de peixe", "câmera 360", "espelho de ônibus", "0.5x (ultra grande-angular)"];
 }
 
 impl Default for CamsConfig {

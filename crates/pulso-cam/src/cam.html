@@ -28,7 +28,9 @@
   button.go { background: var(--lil); color: #000; font-weight: 900; letter-spacing: 2px; border: 0; }
   button.rec { background: #2a0a0e; border-color: var(--red); color: var(--red); }
   button.rec.on { background: var(--red); color: #000; }
-  input { width: 100%; }
+  input, select { width: 100%; }
+  select { font: inherit; color: var(--ink); background: #111014; border: 1px solid var(--line); padding: 12px 10px; border-radius: 2px; }
+  .zoom button { flex: 1; }
   #st { font-size: 12px; color: var(--dim); min-height: 2.6em; }
   .tag { color: var(--lil); }
 </style>
@@ -49,6 +51,14 @@
       <button data-r="secundaria">Secundária</button>
     </div>
   </div>
+  <div>
+    <label>câmera do celular</label>
+    <select id="cam"><option value="">traseira (padrão)</option><option value="front">frontal</option></select>
+  </div>
+  <div id="zoomrow" style="display:none">
+    <label>zoom</label>
+    <div class="row zoom" id="zoom"></div>
+  </div>
   <div class="row">
     <button class="go" id="go" style="flex:2">LIGAR CÂMERA</button>
     <button id="flip" style="flex:1">virar ⟲</button>
@@ -62,6 +72,8 @@ const $ = (s) => document.querySelector(s);
 const id = localStorage.nqtId || (localStorage.nqtId = Math.random().toString(36).slice(2, 10));
 let role = localStorage.nqtRole || 'principal';
 let facing = localStorage.nqtFacing || 'environment';
+let devId = localStorage.nqtDev || '';
+let zoomWant = parseFloat(localStorage.nqtZoom || '0') || 0;
 $('#name').value = localStorage.nqtName || '';
 let stream = null, running = false, lock = null, rec = null, chunks = [];
 const canvas = document.createElement('canvas');
@@ -71,12 +83,50 @@ function paintRoles() { document.querySelectorAll('#roles button').forEach(b => 
 paintRoles();
 $('#roles').onclick = (e) => { const r = e.target.dataset.r; if (r) { role = r; localStorage.nqtRole = r; paintRoles(); } };
 $('#name').oninput = () => localStorage.nqtName = $('#name').value;
+// lista as câmeras do aparelho (os nomes só aparecem depois da permissão)
+async function listCams() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const sel = $('#cam');
+    sel.innerHTML = '<option value="">traseira (padrão)</option><option value="front">frontal</option>';
+    devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('câmera ' + (i + 1)); sel.appendChild(o); });
+    sel.value = devId && [...sel.options].some(o => o.value === devId) ? devId : (facing === 'user' ? 'front' : '');
+  } catch (e) {}
+}
+// zoom da câmera (Android): 0.5x quando a câmera aceita, 1x, 2x
+function zoomUi(track) {
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  const row = $('#zoomrow'), box = $('#zoom');
+  if (!caps.zoom) { row.style.display = 'none'; return; }
+  const opts = [0.5, 1, 2, 3].filter(z => z >= caps.zoom.min - 1e-3 && z <= caps.zoom.max + 1e-3);
+  if (opts.length < 2) { row.style.display = 'none'; return; }
+  row.style.display = '';
+  box.innerHTML = '';
+  const cur = track.getSettings().zoom || 1;
+  opts.forEach(z => {
+    const b = document.createElement('button'); b.textContent = z + 'x'; b.classList.toggle('sel', Math.abs(cur - z) < 0.05);
+    b.onclick = async () => { try { await track.applyConstraints({ advanced: [{ zoom: z }] }); zoomWant = z; localStorage.nqtZoom = z; box.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b)); } catch (e) { st('Esta câmera não aceitou ' + z + 'x.'); } };
+    box.appendChild(b);
+  });
+  if (zoomWant && opts.includes(zoomWant)) track.applyConstraints({ advanced: [{ zoom: zoomWant }] }).catch(() => {});
+}
 async function open() {
   if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false });
+  const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+  const video = devId && devId !== 'front' ? { ...base, deviceId: { exact: devId } } : { ...base, facingMode: devId === 'front' ? 'user' : facing };
+  try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
+  catch (e) { if (!devId) throw e; devId = ''; localStorage.nqtDev = ''; stream = await navigator.mediaDevices.getUserMedia({ video: { ...base, facingMode: facing }, audio: false }); }
   $('#v').srcObject = stream;
   await $('#v').play();
+  await listCams();
+  zoomUi(stream.getVideoTracks()[0]);
 }
+$('#cam').onchange = async () => {
+  devId = $('#cam').value; localStorage.nqtDev = devId;
+  if (devId === 'front') { facing = 'user'; localStorage.nqtFacing = facing; } else if (devId === '') { facing = 'environment'; localStorage.nqtFacing = facing; }
+  zoomWant = 0; localStorage.nqtZoom = '';
+  if (stream) { try { await open(); } catch (e) { st('Não consegui abrir essa câmera: ' + e.message); } }
+};
 async function wake() { try { lock = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) wake(); });
 async function loop() {
@@ -114,7 +164,7 @@ async function loop() {
   $('#go').textContent = 'PARAR'; $('#badge').textContent = 'AO VIVO'; $('#badge').classList.add('on');
   loop();
 };
-$('#flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; localStorage.nqtFacing = facing; if (stream) { try { await open(); } catch (e) {} } };
+$('#flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; localStorage.nqtFacing = facing; devId = facing === 'user' ? 'front' : ''; localStorage.nqtDev = devId; if (stream) { try { await open(); } catch (e) {} } };
 $('#rec').onclick = async () => {
   if (rec) { rec.stop(); return; }
   if (!stream) { try { await open(); } catch (e) { st('Abra a câmera primeiro.'); return; } }

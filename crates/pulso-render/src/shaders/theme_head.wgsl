@@ -72,6 +72,14 @@ fn lens_p(p_in: vec2f) -> vec3f {
     let ra = u.res.x / u.res.y;
     let planet = vec2f((abs(ang) / (TAU * 0.5) - 0.5) * ra * 0.98, -0.5 + clamp(r * 1.35, 0.0, 1.0));
     p = mix(p, planet, a);
+  } else if (u.lens.x > 3.5) {
+    // 0.5x (ultra grande-angular de celular): o centro fica menor e as bordas
+    // esticam, como a lente 0.5x; o canto continua no canto (não sai da imagem)
+    let ra = u.res.x / u.res.y;
+    let r0 = 0.5 * sqrt(ra * ra + 1.0);
+    let k = a * 0.42 / (r0 * r0);
+    p = p * (1.0 - k * r * r) / (1.0 - k * r0 * r0);
+    shade = 1.0 - a * 0.22 * smoothstep(0.5, 1.0, r / r0);
   } else if (u.lens.x > 2.5) {
     // espelho convexo de ônibus: dentro do círculo cabe mais cena (bordas
     // comprimidas), aro escuro; fora, a imagem normal mais apagada

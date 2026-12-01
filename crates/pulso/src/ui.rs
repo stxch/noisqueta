@@ -675,7 +675,7 @@ fn cams_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 ui.add_space(18.0);
                 let look = u.p.cams.looks.entry(c.label.clone()).or_default();
                 let mut ch = false;
-                egui::ComboBox::from_id_salt(("lente", i)).selected_text(pulso_core::params::CamLook::LENSES[look.lens.min(3) as usize]).width(120.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(("lente", i)).selected_text(pulso_core::params::CamLook::LENSES[(look.lens as usize).min(pulso_core::params::CamLook::LENSES.len() - 1)]).width(120.0).show_ui(ui, |ui| {
                     for (k, n) in pulso_core::params::CamLook::LENSES.iter().enumerate() {
                         if ui.selectable_label(look.lens == k as u8, *n).clicked() {
                             look.lens = k as u8;
