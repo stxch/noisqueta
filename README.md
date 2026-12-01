@@ -45,7 +45,7 @@ Prefere sem instalar? Baixe o `NOISQUETA-windows.zip`, extraia e abra o `NOISQUE
 2. **Câmeras** (aba *Câmeras*). Adicione a webcam e/ou ligue a câmera do celular: aparece um QR; leia com a câmera do celular na mesma rede Wi-Fi e aceite o aviso de certificado (é o seu próprio PC). Dê um papel para cada câmera.
 3. **Projetor** (opcional). HDMI e Windows em *Estender* (Windows + P). A tela cheia vai sozinha para o projetor; o painel fica no notebook.
    **Sem projetor** (o comum): a saída vira uma **miniatura flutuante** sempre por cima, para deixar num canto do Rekordbox (arraste clicando nela), ou fica **escondida** e tudo roda em segundo plano, inclusive a gravação. Escolha em *Sistema → Saída*.
-   **Preview no celular:** com a câmera do celular ligada, abra `https://<ip>:47800/ver` (o endereço aparece na aba *Câmeras*) em qualquer celular na mesma rede e use como monitor.
+   **Preview no celular:** com a câmera do celular ligada, abra o link de preview mostrado na aba *Câmeras* (`https://<ip>:47800/ver?k=…`; a senha vem junto, quem não tem o link não vê nem manda imagem) (o endereço aparece na aba *Câmeras*) em qualquer celular na mesma rede e use como monitor.
 4. **REC.** Botão vermelho no topo. Ao parar, a pasta da gravação em `Vídeos\NOISQUETA` tem o vídeo completo, os cortes 9:16 e a legenda.
 
 ### Atalhos
@@ -55,6 +55,7 @@ Prefere sem instalar? Baixe o `NOISQUETA-windows.zip`, extraia e abra o `NOISQUE
 | C | Cortar para a próxima câmera |
 | T | Travar: nada muda sozinho (o visual continua reagindo) |
 | G | Phrase Sync: aperte no tempo 1 da frase |
+| M | Marcar o momento (gravando): vira um corte 9:16 depois do set |
 | B | Blackout |
 | P | Pânico: tela escura, Safe Mode, tudo travado |
 | N | Próximo bloco do set |
@@ -82,6 +83,27 @@ Na aba *Ao vivo → Meu perfil*:
 - **Salvar perfil** guarda tema, ajustes, estilo, efeitos dos pads, plano das câmeras, blocos e transições com um nome. Áudio, telas e webcams ficam de fora (são da máquina).
 - **Copiar código do meu jeito** gera um texto `NQT1:…`. Cole no Discord ou no WhatsApp; quem recebe cola em *Usar* e fica com o seu jeito.
 - Presets de um tema também viram código (`NQT1P:…`): botão direito no preset → *Copiar código*.
+
+## Desempenho (notebook sem placa de vídeo dedicada)
+
+O NOISQUETA foi feito para gravar o set completo no mesmo notebook que roda o Rekordbox:
+
+- **Perfil escolhido sozinho** na primeira abertura, por um teste de 2–3 s da placa de vídeo: *Economy* (vídeo integrado: render a 67%, 30 fps, grava 720p30, webcams 540p), *Balanced* ou *Performance* (placa dedicada). Dá para trocar em *Sistema → Saída*.
+- **A gravação manda no ritmo:** gravando sem projetor, o visual roda no fps da gravação.
+- **Resolução automática:** se a placa não dá conta, a resolução interna do visual desce sozinha (até 50%) e volta quando sobra folga. O arquivo gravado não muda de tamanho.
+- **Performance Guard:** no limite, corta primeiro o que é secundário (preview, movimento de câmera, transições) para não perder quadros da gravação nem atrapalhar o Rekordbox. Se a gravação escolhida não cabe na máquina, avisa para usar um perfil menor.
+- **Webcam leve:** a imagem chega em NV12 e a cor é convertida na placa de vídeo, sem pesar o processador.
+- **Codificador de vídeo testado de verdade** na primeira abertura (NVENC, QuickSync, AMF, Windows, processador), e aviso antes de o disco encher.
+
+Medido numa Intel UHD (vídeo integrado), perfil Economy, câmera do celular e gravação 720p30: ~3,6 ms de placa de vídeo por quadro, 30 fps cravados, nenhum quadro perdido.
+
+Para medir a sua máquina e mandar para a gente:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\NOISQUETA\NOISQUETA.exe" --bench 60 --cenario meu_pc
+```
+
+O CSV fica em `%APPDATA%\NOISQUETA\bench\`.
 
 ## Atualizações
 
