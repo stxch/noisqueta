@@ -17,6 +17,11 @@ use std::sync::{Arc, Mutex};
 pub const REPO: &str = "stxch/noisqueta";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Versão comparada com o GitHub (`NOISQUETA_VERSAO_TESTE` finge outra, para testar a atualização).
+fn current() -> String {
+    std::env::var("NOISQUETA_VERSAO_TESTE").unwrap_or_else(|_| VERSION.to_string())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Off,
@@ -96,8 +101,9 @@ fn check_and_download(st: &Shared) -> Result<(), String> {
     }
     let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("resposta inválida: {e}"))?;
     let tag = j["tag_name"].as_str().ok_or("nenhum release publicado ainda")?.to_string();
-    if !newer(&tag, VERSION) {
-        log::info!("atualização: {VERSION} é a mais nova ({tag})");
+    let cur = current();
+    if !newer(&tag, &cur) {
+        log::info!("atualização: {cur} é a mais nova ({tag})");
         *st.lock().unwrap() = State::UpToDate;
         return Ok(());
     }
@@ -137,25 +143,29 @@ fn check_and_download(st: &Shared) -> Result<(), String> {
     Ok(())
 }
 
-/// Chamada ao fechar o app: se há instalador baixado, ele espera este
-/// processo terminar e instala em silêncio. `reopen` reabre o app no fim.
+/// Chamada ao fechar o app: roda o instalador baixado em modo silencioso.
+/// O instalador fecha o que ainda estiver segurando o exe (CloseApplications)
+/// e, com `reopen`, abre o app de novo no fim. Log em
+/// `%TEMP%\NOISQUETA-atualizacao\instalacao.log`.
+///
+/// Antes passava por um PowerShell sem console que esperava este processo;
+/// ele morria sem rodar o instalador. Agora o instalador é chamado direto.
 pub fn install_on_exit(st: &Shared, reopen: bool) {
     let State::Ready { setup, version } = st.lock().unwrap().clone() else { return };
-    let pid = std::process::id();
-    let extra = if reopen { " /REABRIR" } else { "" };
-    let script = format!(
-        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART{extra}'",
-        setup.display().to_string().replace('\'', "''")
-    );
-    let mut c = Command::new("powershell.exe");
-    c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+    let log = setup.with_file_name("instalacao.log");
+    let mut c = Command::new(&setup);
+    c.arg("/VERYSILENT").arg("/SUPPRESSMSGBOXES").arg("/NORESTART").arg(format!("/LOG={}", log.display()));
+    if reopen {
+        c.arg("/REABRIR");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000 | 0x0000_0008); // sem janela, desanexado
+        // processo separado (não morre junto com o app) e sem console
+        c.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     }
     match c.spawn() {
-        Ok(_) => log::info!("atualização: instalando {version} ao fechar"),
+        Ok(_) => log::info!("atualização: instalando {version} (log em {})", log.display()),
         Err(e) => log::warn!("atualização: não consegui iniciar o instalador: {e}"),
     }
 }
