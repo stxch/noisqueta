@@ -288,6 +288,8 @@ pub struct App {
     quit: bool,
     /// Duração do último quadro (rastro independente do fps).
     frame_dt: f32,
+    /// Última checagem de espaço em disco durante a gravação.
+    disk_check: Instant,
     /// Resolução interna dinâmica (T7).
     dynres: crate::dynres::DynRes,
     /// Cópia pequena do visual para o preview no celular.
@@ -426,6 +428,7 @@ impl App {
             upd_reopen: false,
             quit: false,
             frame_dt: 1.0 / 60.0,
+            disk_check: Instant::now(),
             dynres: crate::dynres::DynRes::new(Instant::now()),
             grab: None,
             cam_luma: 0.4,
@@ -468,6 +471,11 @@ impl App {
         let info = adapter.get_info();
         let gpu_name = format!("{} ({:?})", info.name, info.backend);
         log::info!("GPU: {gpu_name}");
+        {
+            // teste real dos codificadores de vídeo (uma vez por placa/versão/tamanho)
+            let o = self.rec_options();
+            recorder::probe_in_background(info.name.clone(), o.w, o.h, o.fps, o.codec);
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), required_features: pulso_render::timer::wanted_features(&adapter), ..Default::default() }))?;
         // erro da GPU vira log (não derruba o set); perda do dispositivo (driver
         // travou, placa trocou) pede para recriar tudo no próximo ciclo
@@ -859,6 +867,13 @@ impl App {
             return;
         }
         let opts = self.rec_options();
+        // espaço em disco: 1080p60 grava ~11 GB por hora; com menos de 2 GB nem começa
+        if let Some(free) = recorder::free_space(&opts.folder) {
+            if free < 2_000_000_000 {
+                self.flash_msg(format!("Pouco espaço em disco ({:.1} GB livres): libere espaço ou escolha outra pasta antes de gravar.", free as f64 / 1e9));
+                return;
+            }
+        }
         let Some(g) = self.gpu.as_mut() else { return };
         g.renderer.rec_begin(opts.w, opts.h);
         match recorder::Recorder::start(opts, self.audio.tap()) {
@@ -1481,7 +1496,10 @@ impl App {
                 output::keep_awake(self.p.output.keep_awake);
                 self.dirty = true;
             }
-            Action::QualityChanged => self.dirty = true,
+            Action::QualityChanged => {
+                self.dynres.reset(Instant::now());
+                self.dirty = true;
+            }
             Action::Blackout => self.set_blackout(!self.blackout_on),
             Action::Panic => self.panic(),
             Action::Hold => self.set_hold(!self.hold),
@@ -2109,6 +2127,20 @@ impl App {
         if let Some(r) = &self.rec {
             let d = r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed) + g.renderer.rec_dropped();
             self.tele.set("rec_descartados_total", d as f64);
+        }
+        if self.rec.is_some() && self.disk_check.elapsed() >= Duration::from_secs(10) {
+            self.disk_check = Instant::now();
+            if let Some(free) = recorder::free_space(&self.rec_folder()) {
+                if free < 400_000_000 {
+                    // para com segurança: o MP4 fica bom em vez de corromper no disco cheio
+                    log::warn!("disco quase cheio ({free} bytes): parando a gravação");
+                    self.rec_toggle();
+                    self.flash_msg("Disco quase cheio: a gravação foi parada e salva.".to_string());
+                    return;
+                } else if free < 1_500_000_000 {
+                    self.flash_msg(format!("Atenção: {:.1} GB livres no disco da gravação.", free as f64 / 1e9));
+                }
+            }
         }
         let scen = self.bench.as_ref().map(|b| b.1.clone()).unwrap_or_else(|| "ao_vivo".into());
         self.tele.tick(&scen);

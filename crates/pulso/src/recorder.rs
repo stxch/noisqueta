@@ -120,7 +120,7 @@ fn bitrate_mbps(w: u32, h: u32, fps: u32, codec: Codec) -> f32 {
 /// Codificador de vídeo, na ordem em que é tentado: placa NVIDIA, vídeo
 /// integrado Intel (QuickSync), AMD (AMF) e, por último, o processador.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Enc {
+pub enum Enc {
     Nvenc,
     Qsv,
     Amf,
@@ -183,6 +183,88 @@ fn encoder_args(o: &RecOptions, enc: Enc) -> Vec<String> {
     a
 }
 
+/// Codificadores que funcionaram de verdade nesta máquina (teste de
+/// codificação, não só "existe no ffmpeg"). None = ainda não testado.
+static WORKING: std::sync::Mutex<Option<Vec<Enc>>> = std::sync::Mutex::new(None);
+
+pub fn working_encoders() -> Option<Vec<Enc>> {
+    WORKING.lock().ok()?.clone()
+}
+
+/// Testa cada codificador codificando 30 quadros reais (preto) no tamanho e
+/// fps da gravação, numa thread, fora do set. Guarda o resultado em
+/// `encoders.json` (chave: placa de vídeo + versão + tamanho) e só refaz o
+/// teste quando algo disso muda.
+pub fn probe_in_background(gpu: String, w: u32, h: u32, fps: u32, codec: Codec) {
+    let path = pulso_core::Params::config_path().parent().map(|d| d.join("encoders.json")).unwrap_or_default();
+    let key = format!("{gpu}|{}|{w}x{h}@{fps}|{codec:?}", env!("CARGO_PKG_VERSION"));
+    if let Ok(txt) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+            if v["chave"].as_str() == Some(key.as_str()) {
+                let ok: Vec<Enc> = v["ok"].as_array().map(|a| a.iter().filter_map(|x| Enc::ORDER.iter().copied().find(|e| format!("{e:?}") == x.as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                log::info!("codificadores testados antes: {ok:?}");
+                *WORKING.lock().unwrap() = Some(ok);
+                return;
+            }
+        }
+    }
+    std::thread::Builder::new()
+        .name("noisqueta-encoders".into())
+        .spawn(move || {
+            // espera o app abrir e assentar antes de testar
+            std::thread::sleep(Duration::from_secs(8));
+            let Some(ff) = pulso_media::ffmpeg::ffmpeg_path() else { return };
+            let o = RecOptions { w, h, fps, codec, folder: PathBuf::new(), sync_ms: 0.0, tracks: false };
+            let mut ok = Vec::new();
+            for enc in Enc::ORDER {
+                let mut c = Command::new(&ff);
+                no_window(&mut c);
+                c.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"]);
+                c.arg(format!("color=c=black:s={w}x{h}:r={fps}"));
+                c.args(["-frames:v", "30", "-pix_fmt", "nv12"]);
+                c.args(encoder_args(&o, enc));
+                c.args(["-f", "null", "-"]);
+                let t = Instant::now();
+                let good = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+                log::info!("teste do codificador {}: {} ({:.1} s)", enc.label(codec), if good { "funciona" } else { "falhou" }, t.elapsed().as_secs_f32());
+                if good {
+                    ok.push(enc);
+                }
+            }
+            let names: Vec<String> = ok.iter().map(|e| format!("{e:?}")).collect();
+            let _ = std::fs::write(&path, serde_json::json!({ "chave": key, "ok": names }).to_string());
+            *WORKING.lock().unwrap() = Some(ok);
+        })
+        .ok();
+}
+
+/// Espaço livre no disco da pasta (bytes), se der para saber.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        }
+        let mut d = dir.to_path_buf();
+        while !d.exists() {
+            d = d.parent()?.to_path_buf();
+        }
+        let w: Vec<u16> = d.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let (mut a, mut t, mut f) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut a, &mut t, &mut f) } != 0 {
+            return Some(a);
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 fn spawn_ffmpeg(o: &RecOptions, enc: Enc, out: &Path, log: &Path) -> Result<Child> {
     let ff = pulso_media::ffmpeg::ffmpeg_path().ok_or_else(|| anyhow!("ffmpeg não encontrado (winget install Gyan.FFmpeg)"))?;
     let errlog = std::fs::File::create(log).context("criar log do ffmpeg")?;
@@ -229,9 +311,15 @@ impl Recorder {
         // tenta os codificadores das placas; o que não existe faz o ffmpeg
         // morrer logo de cara, e passa para o próximo (por último, o processador)
         let force = std::env::var("NOISQUETA_ENCODER").ok();
+        // só os que passaram no teste real (se o teste já rodou e algum passou)
+        let tested = working_encoders().filter(|v| !v.is_empty());
         let mut chosen = None;
         for enc in Enc::ORDER {
             if force.as_deref().is_some_and(|f| !format!("{enc:?}").eq_ignore_ascii_case(f)) {
+                continue;
+            }
+            if force.is_none() && tested.as_ref().is_some_and(|v| !v.contains(&enc)) {
+                log::info!("{} pulado: falhou no teste desta máquina", enc.label(opts.codec));
                 continue;
             }
             let mut child = spawn_ffmpeg(&opts, enc, &mkv, &log)?;
