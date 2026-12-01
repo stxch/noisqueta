@@ -27,6 +27,8 @@ pub struct Snap {
     pub cut_age: f32,
     /// Sobe a imagem como NV12 (testa a câmera em NV12 sem ligar webcam).
     pub nv12: bool,
+    /// Transição com o tema antigo congelado (mede o custo).
+    pub freeze: bool,
     pub out: String,
     /// Transição: tema antigo, modo 0–8 e progresso linear 0..1.
     pub from: Option<ThemeId>,
@@ -82,6 +84,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
         lens: [0.0; 4],
         cut_age: 1.0e4,
         nv12: false,
+        freeze: false,
         out: "snapshots/snapshot.png".into(),
         from: None,
         mode: 0,
@@ -119,6 +122,7 @@ pub fn parse(args: &[String]) -> Result<Snap> {
             "--drop" => s.drop_age = f(v()?)?,
             "--cut" => s.cut_age = f(v()?)?,
             "--nv12" => s.nv12 = true,
+            "--congelar" => s.freeze = true,
             "--lens" => {
                 let x = v()?;
                 for (i, n) in x.split(',').take(3).enumerate() {
@@ -213,6 +217,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let v = pulso_core::hex_rgb(h);
                 [v[0], v[1], v[2], 1.0]
             }),
+            freeze_old: s.freeze,
         }
     });
     let mut tu = vis.theme_uniforms(&s.sig, &p, false, 0.0);

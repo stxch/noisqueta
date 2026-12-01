@@ -1902,6 +1902,8 @@ impl App {
         let half = if gp.half_time && vs.beat_count % 2 == 1 { 0.35 } else { 1.0 };
         vs.beat = (vs.beat * gp.kick * half).min(1.5);
         vs.sn = (vs.sn * gp.snare).min(1.5);
+        // vídeo integrado (perfis Economy/Balanced): transição com o tema antigo congelado
+        let cheap_tr = matches!(self.p.perf.as_str(), "economy" | "balanced");
         // crossfader misturando dois temas, ou uma transição em andamento
         let tr = if self.xf.active {
             Some(TrFrame {
@@ -1912,6 +1914,7 @@ impl App {
                 t: self.vis.t % 3600.0,
                 beat: self.sig.beat,
                 c: colors,
+                freeze_old: false,
             })
         } else {
             self.tr.active.then(|| TrFrame {
@@ -1922,6 +1925,7 @@ impl App {
                 t: self.vis.t % 3600.0,
                 beat: self.sig.beat,
                 c: colors,
+                freeze_old: cheap_tr,
             })
         };
         let mut ou = self.vis.out_uniforms(&vs, tp, &self.ctl.ms);

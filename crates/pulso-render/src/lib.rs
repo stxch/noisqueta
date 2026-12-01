@@ -149,6 +149,9 @@ pub struct TrFrame {
     pub beat: f32,
     /// Cores do tema novo.
     pub c: [[f32; 4]; 3],
+    /// Vídeo integrado: o tema que sai é desenhado só no primeiro quadro e fica
+    /// congelado (a transição custa quase o mesmo que um tema só).
+    pub freeze_old: bool,
 }
 
 /// Entradas de um quadro.
@@ -205,6 +208,8 @@ pub struct Renderer {
     media_size: [f32; 2],
     has_media: bool,
     media_nv12: bool,
+    /// O quadro do tema antigo já está em `fbx[0]` (transição congelada).
+    old_frozen: bool,
     g: Groups,
     cur: usize,
     rec: Option<rec::Rec>,
@@ -319,6 +324,7 @@ impl Renderer {
             media_size: [1.0, 1.0],
             has_media: false,
             media_nv12: false,
+            old_frozen: false,
             g,
             cur: 0,
             rec: None,
@@ -517,13 +523,17 @@ impl Renderer {
             self.queue.write_buffer(&self.theme_ubuf[0], 0, bytemuck::bytes_of(&old));
             let tru = TrUniforms { res: tu.res, p: tr.p, mode: tr.mode as f32, t: tr.t, bt: tr.beat, pad: [0.0; 2], c1: tr.c[0], c2: tr.c[1], c3: tr.c[2] };
             self.queue.write_buffer(&self.tr_ubuf, 0, bytemuck::bytes_of(&tru));
-            draw(enc, &self.fbx[0].view, self.theme_pipe(tr.from), &self.g.theme[0][src], "tema-antigo");
+            if !(tr.freeze_old && self.old_frozen) {
+                draw(enc, &self.fbx[0].view, self.theme_pipe(tr.from), &self.g.theme[0][src], "tema-antigo");
+            }
+            self.old_frozen = tr.freeze_old;
             draw(enc, &self.fbx[1].view, self.theme_pipe(f.theme), &self.g.theme[1][src], "tema-novo");
             if let Some(t) = self.timer.as_mut() {
                 t.mark(enc, "temas_transicao");
             }
             draw(enc, &self.fb[dst].view, &self.tr_pipe, &self.g.tr, "transicao");
         } else {
+            self.old_frozen = false;
             draw(enc, &self.fb[dst].view, self.theme_pipe(f.theme), &self.g.theme[1][src], "tema");
         }
         if let Some(t) = self.timer.as_mut() {
