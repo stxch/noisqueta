@@ -219,6 +219,10 @@ pub struct App {
     preset_name: String,
     /// `--gravar N`: (segundos, já começou)
     auto_rec: Option<(f32, bool)>,
+    /// Telemetria de desempenho (log a cada 5 s; CSV no modo --bench).
+    tele: crate::telemetry::Telemetry,
+    /// --bench N: fecha sozinho depois de N segundos; nome do cenário.
+    bench: Option<(Instant, String)>,
     rec_scratch: Vec<u8>,
     rec_size: (u64, Instant),
     pip_stream: Option<pulso_media::ffmpeg::Stream>,
@@ -282,6 +286,8 @@ pub struct App {
     /// Fechar para atualizar e reabrir.
     upd_reopen: bool,
     quit: bool,
+    /// Duração do último quadro (rastro independente do fps).
+    frame_dt: f32,
     /// Cópia pequena do visual para o preview no celular.
     grab: Option<crate::grab::Grab>,
     /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
@@ -318,10 +324,13 @@ impl App {
         let args: Vec<String> = std::env::args().skip(1).collect();
         // --gravar N: grava N segundos sozinho, gera o MP4 e fecha (teste)
         let auto_rec = args.iter().position(|a| a == "--gravar").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<f32>().ok());
+        // --bench N [--cenario X]: mede N segundos, grava CSV e fecha
+        let bench_secs = args.iter().position(|a| a == "--bench").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<f32>().ok());
+        let scenario = args.iter().position(|a| a == "--cenario").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "livre".into());
         let files: Vec<std::path::PathBuf> = args
             .iter()
             .enumerate()
-            .filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && args[i - 1] == "--gravar"))
+            .filter(|(i, a)| !a.starts_with("--") && !(*i > 0 && ["--gravar", "--bench", "--cenario"].contains(&args[i - 1].as_str())))
             .map(|(_, a)| a.into())
             .collect();
         if !files.is_empty() {
@@ -369,6 +378,8 @@ impl App {
             rec_started_ui: false,
             preset_name: String::new(),
             auto_rec: auto_rec.map(|s| (s, false)),
+            tele: crate::telemetry::Telemetry::new(bench_secs.is_some(), &scenario),
+            bench: bench_secs.map(|s| (Instant::now() + Duration::from_secs_f32(s), scenario)),
             rec_scratch: Vec::new(),
             rec_size: (0, now),
             pip_stream: None,
@@ -412,6 +423,7 @@ impl App {
             upd: crate::update::start(p_auto_update),
             upd_reopen: false,
             quit: false,
+            frame_dt: 1.0 / 60.0,
             grab: None,
             cam_luma: 0.4,
             room_luma: None,
@@ -453,7 +465,7 @@ impl App {
         let info = adapter.get_info();
         let gpu_name = format!("{} ({:?})", info.name, info.backend);
         log::info!("GPU: {gpu_name}");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), ..Default::default() }))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), required_features: pulso_render::timer::wanted_features(&adapter), ..Default::default() }))?;
         // erro da GPU vira log (não derruba o set); perda do dispositivo (driver
         // travou, placa trocou) pede para recriar tudo no próximo ciclo
         device.on_uncaptured_error(std::sync::Arc::new(|e| log::error!("erro da GPU: {e}")));
@@ -586,9 +598,23 @@ impl App {
         Some([x, y, w, h, o.opacity.clamp(0.0, 1.0)])
     }
 
+    /// Quadros por segundo do visual: sem projetor e gravando, o ritmo é o da
+    /// gravação (renderizar 60 para gravar 30 é desperdício); senão o limite da saída.
+    fn target_fps(&self) -> u32 {
+        let cap = self.p.output.max_fps;
+        match &self.rec {
+            Some(r) if self.out_on.is_none() => {
+                let f = r.opts.fps.max(1);
+                if cap > 0 { f.min(cap) } else { f }
+            }
+            _ => cap,
+        }
+    }
+
     fn render_size(&self, w: u32, h: u32) -> (u32, u32) {
-        // sem projetor (miniatura ou escondida): renderiza em 1080p, não no tamanho da janelinha
-        let (w, h) = if self.out_on.is_none() && self.p.output.window_mode != "janela" { (1920, 1080) } else { (w, h) };
+        // sem projetor e sem gravar (miniatura ou escondida): ninguém vê em tela cheia,
+        // então renderiza do tamanho do preview do painel (gravando, quem manda é a gravação)
+        let (w, h) = if self.out_on.is_none() && self.p.output.window_mode != "janela" { (960, 540) } else { (w, h) };
         (((w as f32) * self.p.q).round().max(2.0) as u32, ((h as f32) * self.p.q).round().max(2.0) as u32)
     }
 
@@ -1670,6 +1696,7 @@ impl App {
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.05);
+        self.frame_dt = dt.max(1.0 / 240.0);
         self.last = now;
 
         // mídia carregada em segundo plano
@@ -1903,6 +1930,10 @@ impl App {
         tu.zoom *= gp.intensity;
         tu.warp *= gp.intensity;
         tu.trail = (tu.trail + gp.trail).min(0.95);
+        // rastro independente do fps: a 60 fps é o mesmo de sempre; a 30 fps cada
+        // quadro pesa o equivalente a dois, para o rastro durar o mesmo tempo
+        let k60 = (self.frame_dt * 60.0).clamp(0.25, 4.0);
+        tu.trail = 1.0 - (1.0 - tu.trail).max(0.0).powf(k60);
         if gp.swing > 0.0 {
             // contratempo: empurrão lateral alternado a cada kick
             let side = if vs.beat_count % 2 == 0 { 1.0 } else { -1.0 };
@@ -1964,6 +1995,7 @@ impl App {
         g.renderer.resize(rw, rh);
         let device = g.renderer.device().clone();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("quadro") });
+        g.renderer.gpu_begin(&mut enc);
         g.renderer.render(&mut enc, &frame);
         if let Some(r) = self.rec.as_mut() {
             if let Some(idx) = r.want_frame() {
@@ -1974,6 +2006,7 @@ impl App {
                     pulso_render::PipRect { x: w - pw - m, y: m, w: pw, h: (pw * 9.0 / 16.0).round().min(h) }
                 });
                 g.renderer.rec_capture(&mut enc, idx, pip);
+                g.renderer.gpu_mark(&mut enc, "gravacao_nv12");
             }
         }
         let t_acq = Instant::now();
@@ -1989,8 +2022,26 @@ impl App {
             let gr = self.grab.get_or_insert_with(|| crate::grab::Grab::new(g.renderer.device()));
             gr.capture(&mut g.renderer, &mut enc);
         }
+        g.renderer.gpu_mark(&mut enc, "telas_preview");
+        g.renderer.gpu_end(&mut enc);
         let t_sub = Instant::now();
         g.renderer.queue().submit([enc.finish()]);
+        if let Some(times) = g.renderer.gpu_poll() {
+            for (stage, ms) in times {
+                let key: &'static str = match stage {
+                    "tema" => "gpu_tema",
+                    "temas_transicao" => "gpu_temas_transicao",
+                    "transicao" => "gpu_transicao",
+                    "passe_final" => "gpu_passe_final",
+                    "limitador" => "gpu_limitador",
+                    "gravacao_nv12" => "gpu_gravacao_nv12",
+                    "telas_preview" => "gpu_telas_preview",
+                    "gpu_total" => "gpu_total",
+                    _ => "gpu_outro",
+                };
+                self.tele.add(key, ms);
+            }
+        }
         if let Some(st) = st {
             g.out.window.pre_present_notify();
             st.present();
@@ -2005,6 +2056,14 @@ impl App {
         }
         self.prof[2] += t_sub.elapsed().as_secs_f32() * 1000.0;
         let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
+        self.tele.add("cpu_quadro", ms);
+        self.tele.add("intervalo", dt * 1000.0);
+        if let Some(r) = &self.rec {
+            let d = r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed) + g.renderer.rec_dropped();
+            self.tele.set("rec_descartados_total", d as f64);
+        }
+        let scen = self.bench.as_ref().map(|b| b.1.clone()).unwrap_or_else(|| "ao_vivo".into());
+        self.tele.tick(&scen);
 
         // estatísticas a cada meio segundo
         self.acc.0 += 1;
@@ -2347,6 +2406,11 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.bench.as_ref().is_some_and(|b| Instant::now() >= b.0) && self.rec.is_none() {
+            log::info!("bench terminou: {:?}", self.tele.csv_path);
+            self.bench = None;
+            self.quit = true;
+        }
         if self.quit {
             self.quit = false;
             self.shutdown(el);
@@ -2377,13 +2441,18 @@ impl ApplicationHandler for App {
         }
         let Some(g) = self.gpu.as_ref() else { return };
         let s = g.out.window.inner_size();
+        let fps = self.target_fps();
         if s.width == 0 || s.height == 0 || self.out_hidden {
-            // saída minimizada ou escondida: continua rodando o painel sem girar a CPU à toa
-            self.frame();
-            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
-        } else if self.p.output.max_fps > 0 {
+            // saída minimizada ou escondida: sem vsync para esperar, o relógio dita o ritmo
+            let next = self.last_frame + Duration::from_secs_f64(1.0 / fps.clamp(1, 60) as f64);
+            if Instant::now() + Duration::from_micros(500) >= next {
+                self.frame();
+            }
+            let next = self.last_frame + Duration::from_secs_f64(1.0 / fps.clamp(1, 60) as f64);
+            el.set_control_flow(ControlFlow::WaitUntil(next));
+        } else if fps > 0 {
             // limite de fps: espera até a hora do próximo quadro
-            let next = self.last_frame + Duration::from_secs_f64(1.0 / self.p.output.max_fps as f64);
+            let next = self.last_frame + Duration::from_secs_f64(1.0 / fps as f64);
             if Instant::now() + Duration::from_micros(500) >= next {
                 g.out.window.request_redraw();
                 el.set_control_flow(ControlFlow::Poll);

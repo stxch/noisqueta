@@ -10,6 +10,7 @@
 
 pub mod rec;
 pub mod safety;
+pub mod timer;
 pub mod uniforms;
 
 use pulso_core::ThemeId;
@@ -206,6 +207,8 @@ pub struct Renderer {
     g: Groups,
     cur: usize,
     rec: Option<rec::Rec>,
+    /// Tempo de GPU por etapa (se o adaptador tiver marcas de tempo).
+    timer: Option<timer::GpuTimer>,
 }
 
 impl Renderer {
@@ -288,7 +291,9 @@ impl Renderer {
         let pre = target(&device, w, h, "pre-seguranca", wgpu::TextureUsages::empty());
         let safety = safety::Safety::new(&device, &pre.view, FORMAT);
         let g = Self::groups(&device, &lay, &theme_ubuf, &out_ubuf, &tr_ubuf, &sampler, &fb, &fbx, &media, &final_);
+        let timer = timer::GpuTimer::new(&device, &queue);
         let mut r = Self {
+            timer,
             device,
             queue,
             w,
@@ -477,13 +482,56 @@ impl Renderer {
             self.queue.write_buffer(&self.tr_ubuf, 0, bytemuck::bytes_of(&tru));
             draw(enc, &self.fbx[0].view, self.theme_pipe(tr.from), &self.g.theme[0][src], "tema-antigo");
             draw(enc, &self.fbx[1].view, self.theme_pipe(f.theme), &self.g.theme[1][src], "tema-novo");
+            if let Some(t) = self.timer.as_mut() {
+                t.mark(enc, "temas_transicao");
+            }
             draw(enc, &self.fb[dst].view, &self.tr_pipe, &self.g.tr, "transicao");
         } else {
             draw(enc, &self.fb[dst].view, self.theme_pipe(f.theme), &self.g.theme[1][src], "tema");
         }
+        if let Some(t) = self.timer.as_mut() {
+            t.mark(enc, if f.tr.is_some() { "transicao" } else { "tema" });
+        }
         draw(enc, &self.pre.view, &self.out_pipe, &self.g.out[dst], "out");
+        if let Some(t) = self.timer.as_mut() {
+            t.mark(enc, "passe_final");
+        }
         self.safety.run(enc, &self.queue, &self.final_.view, &f.safety);
+        if let Some(t) = self.timer.as_mut() {
+            t.mark(enc, "limitador");
+        }
         self.cur = src;
+    }
+
+    /// Telemetria: começo do quadro (antes de `render`).
+    pub fn gpu_begin(&mut self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(t) = self.timer.as_mut() {
+            t.begin(enc);
+        }
+    }
+
+    /// Telemetria: fim de uma etapa feita fora do renderizador (gravação, telas).
+    pub fn gpu_mark(&mut self, enc: &mut wgpu::CommandEncoder, label: &'static str) {
+        if let Some(t) = self.timer.as_mut() {
+            t.mark(enc, label);
+        }
+    }
+
+    /// Telemetria: fim do quadro (antes do submit).
+    pub fn gpu_end(&mut self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(t) = self.timer.as_mut() {
+            t.end(enc);
+        }
+    }
+
+    /// Telemetria: depois do submit. Devolve (etapa, ms) de um quadro já medido.
+    pub fn gpu_poll(&mut self) -> Option<Vec<(&'static str, f32)>> {
+        let d = self.device.clone();
+        self.timer.as_mut()?.poll(&d)
+    }
+
+    pub fn gpu_timing(&self) -> bool {
+        self.timer.is_some()
     }
 
     /// Copia o quadro final para `view` (janela, preview…), escalando.
@@ -567,7 +615,7 @@ pub fn headless_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue, wgpu::Ada
         }
     };
     let info = adapter.get_info();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), ..Default::default() }))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pulso"), required_features: timer::wanted_features(&adapter), ..Default::default() }))?;
     Ok((device, queue, info))
 }
 

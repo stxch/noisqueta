@@ -10,6 +10,7 @@ mod snapshot;
 mod ui;
 mod update;
 mod grab;
+mod telemetry;
 mod vis;
 
 /// Optimus/PowerXpress: usar a GPU dedicada (exportados pelo build.rs).
