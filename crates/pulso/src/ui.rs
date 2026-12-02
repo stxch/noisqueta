@@ -441,6 +441,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     "tema" => "visual sem logo".to_string(),
                     "cor" => "cor".to_string(),
                     "teste" => "grade de teste".to_string(),
+                    "escada" => "escada de cinza".to_string(),
                     c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
                     _ => "visual final".to_string(),
                 };
@@ -458,6 +459,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     }
                     pick(ui, "cor".into(), "cor");
                     pick(ui, "teste".into(), "grade de teste (calibração)");
+                    pick(ui, "escada".into(), "escada de cinza (exposição da câmera)");
                 });
                 if s.source == "cor" {
                     u.changed |= ui.color_edit_button_rgb(&mut s.color).changed();
@@ -527,6 +529,57 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             };
             ui.label(RichText::new(format!("agora: {now}")).small().color(CH));
         });
+        // projeção que respeita a câmera
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("intenção").small().color(DIM));
+            for (k, tip) in pulso_core::room::INTENTS {
+                let n = match k {
+                    "atmosfera" => "atmosfera",
+                    "impacto" => "impacto no drop",
+                    _ => "foco na câmera",
+                };
+                if ui.button(n).on_hover_text(tip).clicked() {
+                    u.p.room.apply_intent(k);
+                    u.changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("brilho máximo").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.room.proj_max, 0.2..=1.0).show_value(false)).on_hover_text("Teto de brilho de toda a projeção (o quarto inteiro ilumina; a câmera agradece).").changed();
+            u.changed |= ui
+                .checkbox(&mut u.p.room.cam_guard, "proteger a exposição da câmera")
+                .on_hover_text("Se o rosto, as mãos ou a controladora estouram de luz no vídeo da câmera no ar, a projeção baixa sozinha (até 40%) e volta devagar.")
+                .changed();
+        });
+        let mark_id = egui::Id::new("marcar-regioes");
+        let mut marking: bool = ui.ctx().data(|d| d.get_temp(mark_id)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(marking, "marcar regiões no preview")
+                .on_hover_text("Com a câmera que filma o DJ no ar, arraste no preview (à esquerda) um retângulo sobre o rosto, as mãos ou a controladora. A proteção de exposição olha só para essas regiões.")
+                .clicked()
+            {
+                marking = !marking;
+            }
+            ui.label(RichText::new(if u.p.room.cam_regions.is_empty() { "sem regiões: olha a imagem inteira".to_string() } else { format!("{} região(ões)", u.p.room.cam_regions.len()) }).small().color(DIM));
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(mark_id, marking));
+        let mut del_r = None;
+        for (i, r) in u.p.room.cam_regions.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                u.changed |= ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(120.0)).changed();
+                if ui.small_button("×").clicked() {
+                    del_r = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del_r {
+            u.p.room.cam_regions.remove(i);
+            u.changed = true;
+        }
         // salas salvas
         let id = egui::Id::new("sala-nome");
         let mut nome: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
@@ -1480,7 +1533,44 @@ pub fn draw(ctx: &egui::Context, u: &mut UiCtx) {
         }
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
-            ui.add(egui::Image::new((u.preview, egui::vec2(w.max(16.0), h.max(9.0)))));
+            let marking: bool = ui.ctx().data(|d| d.get_temp(egui::Id::new("marcar-regioes"))).unwrap_or(false) && u.p.room.enabled;
+            let img = egui::Image::new((u.preview, egui::vec2(w.max(16.0), h.max(9.0))));
+            let resp = if marking { ui.add(img.sense(egui::Sense::drag())) } else { ui.add(img) };
+            if marking || (u.p.room.enabled && !u.p.room.cam_regions.is_empty()) {
+                let r = resp.rect;
+                let to_screen = |q: [f32; 4]| egui::Rect::from_min_size(r.min + egui::vec2(q[0] * r.width(), q[1] * r.height()), egui::vec2(q[2] * r.width(), q[3] * r.height()));
+                let paint = ui.painter_at(r);
+                for reg in &u.p.room.cam_regions {
+                    let rr = to_screen(reg.rect);
+                    paint.rect_stroke(rr, 0.0, egui::Stroke::new(1.5_f32, Color32::from_rgb(0xff, 0xc2, 0x1f)), egui::StrokeKind::Inside);
+                    paint.text(rr.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, &reg.name, egui::FontId::proportional(12.0), Color32::from_rgb(0xff, 0xc2, 0x1f));
+                }
+                if marking {
+                    let id = egui::Id::new("regiao-inicio");
+                    let norm = |p: egui::Pos2| [((p.x - r.min.x) / r.width()).clamp(0.0, 1.0), ((p.y - r.min.y) / r.height()).clamp(0.0, 1.0)];
+                    if resp.drag_started() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            ui.ctx().data_mut(|d| d.insert_temp(id, norm(p)));
+                        }
+                    }
+                    let start: Option<[f32; 2]> = ui.ctx().data(|d| d.get_temp(id));
+                    if let (Some(a), Some(p)) = (start, resp.interact_pointer_pos()) {
+                        let b = norm(p);
+                        let q = [a[0].min(b[0]), a[1].min(b[1]), (a[0] - b[0]).abs(), (a[1] - b[1]).abs()];
+                        if resp.dragged() {
+                            paint.rect_stroke(to_screen(q), 0.0, egui::Stroke::new(1.5_f32, Color32::WHITE), egui::StrokeKind::Inside);
+                        }
+                        if resp.drag_stopped() {
+                            if q[2] > 0.02 && q[3] > 0.02 {
+                                let n = u.p.room.cam_regions.len() + 1;
+                                u.p.room.cam_regions.push(pulso_core::room::CamRegion { name: format!("região {n}"), rect: q });
+                                u.changed = true;
+                            }
+                            ui.ctx().data_mut(|d| d.remove::<[f32; 2]>(id));
+                        }
+                    }
+                }
+            }
             status_bar(ui, u);
             let s = u.stats;
             let out = u.out_monitor.map(|m| format!("projetor: {m}")).unwrap_or_else(|| "saída em janela".into());

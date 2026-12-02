@@ -310,6 +310,9 @@ pub struct App {
     /// Coreografia das superfícies e Dual Director (só calculam com o mapping ligado).
     choreo: pulso_core::choreo::Choreo,
     dual: pulso_core::choreo::DualDirector,
+    /// Brilho da projeção guiado pela câmera no ar (Fase 4) e último quadro medido.
+    exp_guard: pulso_core::choreo::ExposureGuard,
+    exp_frame: u64,
     /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
     cam_luma: f32,
     room_luma: Option<f32>,
@@ -457,6 +460,8 @@ impl App {
             out_cursor: [0.5, 0.5],
             choreo: Default::default(),
             dual: Default::default(),
+            exp_guard: Default::default(),
+            exp_frame: u64::MAX,
             cam_luma: 0.4,
             room_luma: None,
             expo: 1.0,
@@ -2199,6 +2204,19 @@ impl App {
                 let amount = self.p.room.choreo_amount * if self.dual.focus == pulso_core::choreo::Focus::Dj { 0.7 } else { 1.0 };
                 let gains: Vec<f32> = self.choreo.update(self.p.room.choreo, n_img, music, amount, self.p.room.choreo_floor, self.frame_dt).to_vec();
                 let mut gi = 0usize;
+                // câmera no ar: se o rosto/mãos/controladora estouram no vídeo, a projeção baixa
+                if self.p.room.cam_guard {
+                    if let Some(cam) = self.rig.cams.get(self.director.cur).filter(|c| c.alive() && c.frames != self.exp_frame) {
+                        self.exp_frame = cam.frames;
+                        let regs: Vec<[f32; 4]> = self.p.room.cam_regions.iter().map(|r| r.rect).collect();
+                        let (mean, clip) = pulso_core::choreo::region_stats(&cam.buf, cam.w, cam.h, cam.nv12, &regs);
+                        self.exp_guard.update(clip, mean, 1.0 / 25.0);
+                    }
+                } else {
+                    self.exp_guard.gain = 1.0;
+                }
+                let master = self.p.room.proj_max.clamp(0.0, 1.0) * self.exp_guard.gain;
+                self.tele.set("proj_brilho", master as f64);
                 let surf: Vec<SurfaceGpu> = self
                     .p
                     .room
@@ -2211,6 +2229,7 @@ impl App {
                             "tema" => Source::Theme,
                             "cor" => Source::Color(s.color),
                             "teste" => Source::Test,
+                            "escada" => Source::Steps,
                             c if c.starts_with("camera:") && cams_ok => {
                                 let name = &c["camera:".len()..];
                                 // a câmera já decodificada pelo app sobe para a placa uma vez por quadro novo
@@ -2232,6 +2251,7 @@ impl App {
                             // editando: brilho fixo para enxergar o encaixe
                             if self.map_edit { 1.0 } else { gains.get(gi - 1).copied().unwrap_or(1.0) }
                         };
+                        let gain = if s.mask || self.map_edit { gain } else { gain * master };
                         SurfaceGpu { quad: s.quad, opacity: s.opacity * gain, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i), source, crop: s.crop }
                     })
                     .collect();

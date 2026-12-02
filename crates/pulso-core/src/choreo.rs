@@ -211,9 +211,104 @@ impl DualDirector {
     }
 }
 
+/// Luz média (0..1) e fração de pixels estourados (> 95%) nas regiões da
+/// imagem da câmera (RGBA ou NV12; vazio = a imagem inteira). Amostra uma
+/// grade de no máximo ~4 mil pontos: barato o bastante para todo quadro novo.
+pub fn region_stats(buf: &[u8], w: u32, h: u32, nv12: bool, regions: &[[f32; 4]]) -> (f32, f32) {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || buf.len() < if nv12 { w * h } else { w * h * 4 } {
+        return (0.0, 0.0);
+    }
+    let whole = [[0.0, 0.0, 1.0, 1.0]];
+    let regs: &[[f32; 4]] = if regions.is_empty() { &whole } else { regions };
+    let (mut sum, mut clip, mut n) = (0.0f32, 0u32, 0u32);
+    for r in regs {
+        let (x0, y0) = ((r[0].clamp(0.0, 1.0) * w as f32) as usize, (r[1].clamp(0.0, 1.0) * h as f32) as usize);
+        let (x1, y1) = (((r[0] + r[2]).clamp(0.0, 1.0) * w as f32) as usize, ((r[1] + r[3]).clamp(0.0, 1.0) * h as f32) as usize);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let step = (((x1 - x0) * (y1 - y0)) as f32 / 1500.0).sqrt().max(1.0) as usize;
+        for y in (y0..y1).step_by(step) {
+            for x in (x0..x1).step_by(step) {
+                let l = if nv12 {
+                    ((buf[y * w + x] as f32 - 16.0) / 219.0).clamp(0.0, 1.0)
+                } else {
+                    let o = (y * w + x) * 4;
+                    (0.299 * buf[o] as f32 + 0.587 * buf[o + 1] as f32 + 0.114 * buf[o + 2] as f32) / 255.0
+                };
+                sum += l;
+                clip += (l > 0.95) as u32;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    (sum / n as f32, clip as f32 / n as f32)
+}
+
+/// Brilho da projeção guiado pela câmera: se o rosto/mãos estouram no vídeo,
+/// a projeção baixa devagar (até 40%); quando a imagem volta ao normal, sobe.
+pub struct ExposureGuard {
+    pub gain: f32,
+}
+
+impl Default for ExposureGuard {
+    fn default() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+impl ExposureGuard {
+    pub fn update(&mut self, clip: f32, mean: f32, dt: f32) -> f32 {
+        let down = clip > 0.05 || mean > 0.82;
+        let up = clip < 0.01 && mean < 0.7;
+        if down {
+            self.gain -= 0.6 * dt;
+        } else if up {
+            self.gain += 0.15 * dt;
+        }
+        self.gain = self.gain.clamp(0.4, 1.0);
+        self.gain
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regioes_medem_luz_e_estouro_e_a_guarda_reage() {
+        // imagem RGBA 100×100: metade esquerda branca (estourada), direita cinza
+        let (w, h) = (100u32, 100u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let v = if x < 50 { 255 } else { 100 };
+                let o = (y * 100 + x) * 4;
+                img[o..o + 3].fill(v);
+            }
+        }
+        let (m, c) = region_stats(&img, w, h, false, &[[0.0, 0.0, 0.4, 1.0]]);
+        assert!(m > 0.95 && c > 0.9, "região branca: {m} {c}");
+        let (m, c) = region_stats(&img, w, h, false, &[[0.6, 0.0, 0.4, 1.0]]);
+        assert!((m - 0.39).abs() < 0.02 && c == 0.0, "região cinza: {m} {c}");
+        // NV12: Y = 235 é branco
+        let nv = vec![235u8; (w * h * 3 / 2) as usize];
+        assert!(region_stats(&nv, w, h, true, &[]).1 > 0.9);
+        // guarda: estourando, desce; normal, sobe devagar
+        let mut g = ExposureGuard::default();
+        for _ in 0..60 {
+            g.update(0.5, 0.9, 1.0 / 30.0);
+        }
+        assert!(g.gain < 0.5, "{}", g.gain);
+        for _ in 0..60 {
+            g.update(0.0, 0.4, 1.0 / 30.0);
+        }
+        assert!(g.gain > 0.6 && g.gain < 1.0, "sobe devagar: {}", g.gain);
+    }
 
     fn run(c: &mut Choreo, mode: ChoreoMode, n: usize, m: MusicIn) -> Vec<f32> {
         for _ in 0..60 {

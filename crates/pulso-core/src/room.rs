@@ -48,6 +48,56 @@ pub struct RoomConfig {
     pub choreo_floor: f32,
     /// Foco da gravação entre o DJ e o mapping (Dual Director).
     pub focus: crate::choreo::FocusMode,
+    /// Regiões de atenção na imagem da câmera (rosto, mãos, controladora),
+    /// x, y, largura, altura em 0..1. Vazio = a imagem inteira.
+    pub cam_regions: Vec<CamRegion>,
+    /// Baixa o brilho da projeção quando essas regiões estouram no vídeo.
+    pub cam_guard: bool,
+    /// Brilho máximo da projeção (0..1).
+    pub proj_max: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CamRegion {
+    pub name: String,
+    pub rect: [f32; 4],
+}
+
+/// Perfis de intenção: um clique ajusta coreografia, brilho e foco.
+pub const INTENTS: [(&str, &str); 3] = [
+    ("atmosfera", "Sala acesa e calma; o vídeo mostra o DJ."),
+    ("impacto", "Build-up sobe e o drop toma a sala; foco automático."),
+    ("camera", "Projeção contida e protegendo a exposição da câmera; vídeo no DJ."),
+];
+
+impl RoomConfig {
+    pub fn apply_intent(&mut self, key: &str) {
+        use crate::choreo::{ChoreoMode, FocusMode};
+        match key {
+            "atmosfera" => {
+                self.choreo = ChoreoMode::Unissono;
+                self.choreo_amount = 0.35;
+                self.choreo_floor = 0.35;
+                self.proj_max = 0.75;
+                self.focus = FocusMode::Dj;
+            }
+            "impacto" => {
+                self.choreo = ChoreoMode::TomarSala;
+                self.choreo_amount = 1.0;
+                self.choreo_floor = 0.1;
+                self.proj_max = 1.0;
+                self.focus = FocusMode::Auto;
+            }
+            "camera" => {
+                self.choreo = ChoreoMode::Livre;
+                self.proj_max = 0.55;
+                self.cam_guard = true;
+                self.focus = FocusMode::Dj;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -68,6 +118,9 @@ impl Default for RoomConfig {
             choreo_amount: 0.8,
             choreo_floor: 0.15,
             focus: Default::default(),
+            cam_regions: Vec::new(),
+            cam_guard: true,
+            proj_max: 1.0,
         }
     }
 }

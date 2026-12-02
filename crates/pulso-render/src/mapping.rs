@@ -22,6 +22,8 @@ pub enum Source {
     Color([f32; 3]),
     /// Grade de calibração.
     Test,
+    /// Escada de 8 cinzas (calibrar a exposição da câmera).
+    Steps,
 }
 
 /// Uma superfície pronta para a GPU.
@@ -46,7 +48,7 @@ struct S {
   c01: vec4f,       // canto 0 (xy), canto 1 (zw), em 0..1 da saída
   c23: vec4f,       // canto 2, canto 3
   h0: vec4f, h1: vec4f, h2: vec4f,   // homografia inversa (saída -> 0..1 da superfície)
-  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12)
+  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12, 5 escada de cinza)
   ed: vec4f,        // edição, selecionada, tamanho da imagem NV12 (w, h)
   crop: vec4f,      // recorte da fonte: x, y, largura, altura
   col: vec4f,       // cor da fonte "cor"
@@ -87,7 +89,10 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let suv = s.crop.xy + uv * s.crop.zw;
   var col: vec3f;
   let mode = s.misc.w;
-  if (mode > 3.5) {
+  if (mode > 4.5) {
+    // escada de 8 cinzas, do preto ao branco, com o número de degraus visível
+    col = vec3f(floor(uv.x * 8.0) / 7.0);
+  } else if (mode > 3.5) {
     col = nv12(suv);
   } else if (mode > 2.5) {
     // grade de calibração: quadriculado, cruz no centro e bordas
@@ -287,6 +292,7 @@ impl Mapper {
                 },
                 Source::Color(c) => (2.0, None, [0.0; 2], *c),
                 Source::Test => (3.0, None, [0.0; 2], [0.0; 3]),
+                Source::Steps => (5.0, None, [0.0; 2], [0.0; 3]),
             };
             kinds.push((mode, cam, wh));
             let h = square_to_quad_inv(s.quad);
