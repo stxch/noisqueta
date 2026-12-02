@@ -307,6 +307,9 @@ pub struct App {
     /// Arrastando: (superfície, canto ou None = a superfície inteira, último ponto).
     map_drag: Option<(usize, Option<usize>, [f32; 2])>,
     out_cursor: [f32; 2],
+    /// Coreografia das superfícies e Dual Director (só calculam com o mapping ligado).
+    choreo: pulso_core::choreo::Choreo,
+    dual: pulso_core::choreo::DualDirector,
     /// Luz da câmera no ar: média rápida (exposição) e lenta (luz do lugar).
     cam_luma: f32,
     room_luma: Option<f32>,
@@ -452,6 +455,8 @@ impl App {
             map_sel: None,
             map_drag: None,
             out_cursor: [0.5, 0.5],
+            choreo: Default::default(),
+            dual: Default::default(),
             cam_luma: 0.4,
             room_luma: None,
             expo: 1.0,
@@ -1957,7 +1962,16 @@ impl App {
         let cam_mode = self.rig.cams.iter().any(|c| c.alive());
         if let Some(g) = self.gpu.as_mut() {
             let empty = self.media.cur.is_none();
-            if cam_mode {
+            // Dual Director (sem mapping ligado devolve sempre o DJ: nada muda)
+            let mapping_live = self.p.room.enabled && !self.p.room.surfaces.is_empty();
+            let focus = self.dual.update(self.p.room.focus, mapping_live, self.director.moment, self.hold);
+            if cam_mode && focus == pulso_core::choreo::Focus::Mapping {
+                // foco no mapping: o vídeo mostra o visual puro; a câmera volta no próximo foco
+                if g.renderer.has_media() {
+                    g.renderer.clear_media();
+                }
+                self.cam_force = true;
+            } else if cam_mode {
                 let i = self.director.cur.min(self.rig.cams.len().saturating_sub(1));
                 if let Some((w, h, px, nv12)) = self.rig.take_frame(i, self.cam_force) {
                     // luz média da imagem (1 pixel a cada 97): exposição e luz do lugar
@@ -2178,6 +2192,13 @@ impl App {
                 // Guard em proteção ou mais: câmeras extras viram o visual final (sem envio extra)
                 let cams_ok = self.guard.level < 2;
                 let mut used: Vec<String> = Vec::new();
+                // coreografia: um ganho por superfície visível que não é máscara
+                let n_img = self.p.room.surfaces.iter().filter(|s| !s.off && !s.mask).count();
+                let music = pulso_core::choreo::MusicIn { kick: self.sig.beat, snare: self.sig.sn, beat: self.beat_n, tension: self.sig.tension, moment: self.director.moment };
+                // foco no DJ: a sala fica mais contida (atmosfera)
+                let amount = self.p.room.choreo_amount * if self.dual.focus == pulso_core::choreo::Focus::Dj { 0.7 } else { 1.0 };
+                let gains: Vec<f32> = self.choreo.update(self.p.room.choreo, n_img, music, amount, self.p.room.choreo_floor, self.frame_dt).to_vec();
+                let mut gi = 0usize;
                 let surf: Vec<SurfaceGpu> = self
                     .p
                     .room
@@ -2204,7 +2225,14 @@ impl App {
                             }
                             _ => Source::Final,
                         };
-                        SurfaceGpu { quad: s.quad, opacity: s.opacity, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i), source, crop: s.crop }
+                        let gain = if s.mask {
+                            1.0
+                        } else {
+                            gi += 1;
+                            // editando: brilho fixo para enxergar o encaixe
+                            if self.map_edit { 1.0 } else { gains.get(gi - 1).copied().unwrap_or(1.0) }
+                        };
+                        SurfaceGpu { quad: s.quad, opacity: s.opacity * gain, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i), source, crop: s.crop }
                     })
                     .collect();
                 mapper.keep_cameras(&used);
@@ -2482,6 +2510,7 @@ impl App {
         let mut u = UiCtx {
             map_edit: self.map_edit,
             map_sel: self.map_sel,
+            map_focus: self.dual.focus,
             p: &mut self.p,
             sig: &self.sig,
             status: &self.status,

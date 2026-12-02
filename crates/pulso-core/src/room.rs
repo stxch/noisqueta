@@ -40,6 +40,14 @@ pub struct RoomConfig {
     pub surfaces: Vec<Surface>,
     /// Salas salvas com nome (quarto, festa…), com a proporção da tela.
     pub presets: BTreeMap<String, RoomPreset>,
+    /// Coreografia das superfícies com a música.
+    pub choreo: crate::choreo::ChoreoMode,
+    /// 0 = brilho fixo … 1 = coreografia inteira.
+    pub choreo_amount: f32,
+    /// Brilho mínimo de cada superfície (a sala nunca apaga de todo).
+    pub choreo_floor: f32,
+    /// Foco da gravação entre o DJ e o mapping (Dual Director).
+    pub focus: crate::choreo::FocusMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -52,7 +60,15 @@ pub struct RoomPreset {
 
 impl Default for RoomConfig {
     fn default() -> Self {
-        Self { enabled: false, surfaces: Vec::new(), presets: BTreeMap::new() }
+        Self {
+            enabled: false,
+            surfaces: Vec::new(),
+            presets: BTreeMap::new(),
+            choreo: Default::default(),
+            choreo_amount: 0.8,
+            choreo_floor: 0.15,
+            focus: Default::default(),
+        }
     }
 }
 

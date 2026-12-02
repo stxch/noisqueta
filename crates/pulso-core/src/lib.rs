@@ -8,6 +8,7 @@ pub mod library;
 pub mod params;
 pub mod presets;
 pub mod room;
+pub mod choreo;
 pub mod share;
 pub mod signals;
 pub mod themes;

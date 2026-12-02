@@ -474,6 +474,59 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             u.p.room.surfaces.remove(i);
             u.changed = true;
         }
+        // coreografia com a música
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            use pulso_core::choreo::ChoreoMode;
+            ui.label(RichText::new("coreografia").small().color(DIM));
+            egui::ComboBox::from_id_salt("coreo").selected_text(u.p.room.choreo.label()).width(150.0).show_ui(ui, |ui| {
+                for m in ChoreoMode::ALL {
+                    let tip = match m {
+                        ChoreoMode::Livre => "Brilho fixo em cada superfície.",
+                        ChoreoMode::Unissono => "Todas respiram juntas com o kick.",
+                        ChoreoMode::Cascata => "A luz anda pelas superfícies na ordem da lista, uma por batida.",
+                        ChoreoMode::ChamadaResposta => "1ª, 3ª… no kick; 2ª, 4ª… na caixa.",
+                        ChoreoMode::Holofote => "Uma superfície protagonista por vez (troca a cada 8 batidas); as outras quase apagadas.",
+                        ChoreoMode::Expandir => "Build-up acende uma a uma; drop acende todas; breakdown volta a uma.",
+                        ChoreoMode::TomarSala => "Build-up sobe tudo aos poucos; o drop toma a sala inteira.",
+                    };
+                    if ui.selectable_label(u.p.room.choreo == m, m.label()).on_hover_text(tip).clicked() {
+                        u.p.room.choreo = m;
+                        u.changed = true;
+                    }
+                }
+            });
+        });
+        if u.p.room.choreo != pulso_core::choreo::ChoreoMode::Livre {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("intensidade").small().color(DIM));
+                u.changed |= ui.add(egui::Slider::new(&mut u.p.room.choreo_amount, 0.0..=1.0).show_value(false)).changed();
+                ui.label(RichText::new("brilho mínimo").small().color(DIM));
+                u.changed |= ui.add(egui::Slider::new(&mut u.p.room.choreo_floor, 0.0..=0.6).show_value(false)).on_hover_text("A sala nunca apaga abaixo disso.").changed();
+            });
+        }
+        // Dual Director: foco da gravação
+        ui.horizontal(|ui| {
+            use pulso_core::choreo::{Focus, FocusMode};
+            ui.label(RichText::new("foco do vídeo").small().color(DIM));
+            for (m, n, tip) in [
+                (FocusMode::Auto, "auto", "Groove: o DJ; build-up: os dois; breakdown: o mapping; drop: alterna entre DJ e mapping."),
+                (FocusMode::Dj, "DJ", "O vídeo gravado mostra as câmeras; a sala fica como atmosfera."),
+                (FocusMode::Equilibrio, "equilíbrio", "Câmeras no vídeo e a sala no máximo."),
+                (FocusMode::Mapping, "mapping", "O vídeo gravado mostra o visual sem câmera (o mesmo da parede, sem a correção de perspectiva)."),
+            ] {
+                if ui.selectable_label(u.p.room.focus == m, n).on_hover_text(tip).clicked() {
+                    u.p.room.focus = m;
+                    u.changed = true;
+                }
+            }
+            let now = match u.map_focus {
+                Focus::Dj => "DJ",
+                Focus::Equilibrio => "equilíbrio",
+                Focus::Mapping => "mapping",
+            };
+            ui.label(RichText::new(format!("agora: {now}")).small().color(CH));
+        });
         // salas salvas
         let id = egui::Id::new("sala-nome");
         let mut nome: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
@@ -1181,6 +1234,8 @@ pub struct UiCtx<'a> {
     /// Editor do mapping ligado e superfície selecionada.
     pub map_edit: bool,
     pub map_sel: Option<usize>,
+    /// Foco atual da gravação escolhido pelo Dual Director.
+    pub map_focus: pulso_core::choreo::Focus,
     pub update: crate::update::State,
     pub p: &'a mut Params,
     pub sig: &'a Signals,
