@@ -2756,7 +2756,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "pulso"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "anyhow",
  "egui",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-audio"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-cam"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "anyhow",
  "image",
@@ -2810,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-core"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "log",
  "serde",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-link"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "log",
  "rusty_link",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-media"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "anyhow",
  "image",
@@ -2835,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-midi"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "log",
  "midir",
@@ -2846,7 +2846,7 @@ dependencies = [
 
 [[package]]
 name = "pulso-render"
-version = "0.1.7-alpha"
+version = "0.1.8-alpha"
 dependencies = [
  "anyhow",
  "bytemuck",
