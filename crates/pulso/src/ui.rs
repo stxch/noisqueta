@@ -443,6 +443,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     "teste" => "grade de teste".to_string(),
                     "escada" => "escada de cinza".to_string(),
                     c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
+                    c if c.starts_with("tema:") => format!("tema {}", pulso_core::ThemeId::from_key(&c["tema:".len()..]).map(|t| t.def().name).unwrap_or("?")),
                     _ => "visual final".to_string(),
                 };
                 egui::ComboBox::from_id_salt(("fonte", i)).selected_text(label).width(150.0).show_ui(ui, |ui| {
@@ -460,10 +461,26 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     pick(ui, "cor".into(), "cor");
                     pick(ui, "teste".into(), "grade de teste (calibração)");
                     pick(ui, "escada".into(), "escada de cinza (exposição da câmera)");
+                    ui.separator();
+                    ui.label(RichText::new("outro tema (um por vez, em baixa resolução)").small().color(DIM));
+                    for t in pulso_core::ORDER {
+                        pick(ui, format!("tema:{}", t.key()), &format!("tema {}", t.def().name));
+                    }
                 });
                 if s.source == "cor" {
                     u.changed |= ui.color_edit_button_rgb(&mut s.color).changed();
                 }
+                // malha para superfície curva ou torta
+                let mt = if s.mesh_n >= 2 { format!("malha {}×{}", s.mesh_n, s.mesh_n) } else { "sem malha".to_string() };
+                egui::ComboBox::from_id_salt(("malha", i)).selected_text(mt).width(90.0).show_ui(ui, |ui| {
+                    for n in [0u8, 2, 3, 4] {
+                        let name = if n == 0 { "sem malha".to_string() } else { format!("malha {n}×{n}") };
+                        if ui.selectable_label(s.mesh_n == n || (n == 0 && s.mesh_n < 2), name).on_hover_text("Para cortina, colcha, canto de parede: arraste os pontos da malha no editor (Tab troca de ponto; setas ajustam 1 px, Shift 10 px).").clicked() {
+                            s.set_mesh(n);
+                            u.changed = true;
+                        }
+                    }
+                });
                 if matches!(s.source.as_str(), "final" | "tema") || s.source.starts_with("camera:") {
                     ui.label(RichText::new("recorte").small().color(DIM)).on_hover_text("Parte da imagem nesta superfície (x, y, largura, altura). Ex.: duas superfícies com metades diferentes do mesmo visual.");
                     for k in 0..4 {

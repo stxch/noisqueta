@@ -24,11 +24,91 @@ pub struct Surface {
     pub crop: [f32; 4],
     /// Cor da fonte "cor".
     pub color: [f32; 3],
+    /// Malha para superfície curva/torta: (n+1)×(n+1) pontos em linhas, do
+    /// topo para baixo. Vazia = só os 4 cantos (corner pin).
+    pub mesh: Vec<[f32; 2]>,
+    pub mesh_n: u8,
+}
+
+impl Surface {
+    /// Liga a malha n×n (2 a 6 células por lado), começando do quadrilátero atual.
+    pub fn set_mesh(&mut self, n: u8) {
+        if n < 2 {
+            self.mesh.clear();
+            self.mesh_n = 0;
+            return;
+        }
+        let n = n.min(6);
+        let q = self.quad;
+        let lerp = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let mut m = Vec::with_capacity(((n + 1) * (n + 1)) as usize);
+        for r in 0..=n {
+            let v = r as f32 / n as f32;
+            let (l, rr) = (lerp(q[0], q[3], v), lerp(q[1], q[2], v));
+            for c in 0..=n {
+                m.push(lerp(l, rr, c as f32 / n as f32));
+            }
+        }
+        self.mesh = m;
+        self.mesh_n = n;
+    }
+
+    fn has_mesh(&self) -> bool {
+        self.mesh_n >= 2 && self.mesh.len() == ((self.mesh_n as usize + 1) * (self.mesh_n as usize + 1))
+    }
+
+    /// Pontos editáveis: os da malha, ou os 4 cantos.
+    pub fn points(&self) -> Vec<[f32; 2]> {
+        if self.has_mesh() { self.mesh.clone() } else { self.quad.to_vec() }
+    }
+
+    /// Move o ponto `k` (índice de `points`). Na malha, os 4 cantos da malha
+    /// também atualizam o quadrilátero (seleção e arrastar a superfície inteira).
+    pub fn set_point(&mut self, k: usize, p: [f32; 2]) {
+        if self.has_mesh() {
+            if let Some(x) = self.mesh.get_mut(k) {
+                *x = p;
+            }
+            let n = self.mesh_n as usize;
+            self.quad = [self.mesh[0], self.mesh[n], self.mesh[(n + 1) * (n + 1) - 1], self.mesh[n * (n + 1)]];
+        } else if k < 4 {
+            self.quad[k] = p;
+        }
+    }
+
+    /// Move a superfície inteira.
+    pub fn shift(&mut self, d: [f32; 2]) {
+        for c in self.quad.iter_mut().chain(self.mesh.iter_mut()) {
+            c[0] += d[0];
+            c[1] += d[1];
+        }
+    }
+
+    /// Células para desenhar: (4 cantos na saída, recorte da fonte em 0..1).
+    /// Sem malha, uma célula só com o recorte da superfície.
+    pub fn cells(&self) -> Vec<([[f32; 2]; 4], [f32; 4])> {
+        let cr = self.crop;
+        if !self.has_mesh() {
+            return vec![(self.quad, cr)];
+        }
+        let n = self.mesh_n as usize;
+        let at = |r: usize, c: usize| self.mesh[r * (n + 1) + c];
+        let mut out = Vec::with_capacity(n * n);
+        for r in 0..n {
+            for c in 0..n {
+                let quad = [at(r, c), at(r, c + 1), at(r + 1, c + 1), at(r + 1, c)];
+                let (u0, v0) = (c as f32 / n as f32, r as f32 / n as f32);
+                let s = 1.0 / n as f32;
+                out.push((quad, [cr[0] + u0 * cr[2], cr[1] + v0 * cr[3], s * cr[2], s * cr[3]]));
+            }
+        }
+        out
+    }
 }
 
 impl Default for Surface {
     fn default() -> Self {
-        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false, source: "final".into(), crop: [0.0, 0.0, 1.0, 1.0], color: [0.79, 0.64, 0.88] }
+        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false, source: "final".into(), crop: [0.0, 0.0, 1.0, 1.0], color: [0.79, 0.64, 0.88], mesh: Vec::new(), mesh_n: 0 }
     }
 }
 
@@ -143,7 +223,7 @@ impl RoomConfig {
     pub fn pick_corner(&self, p: [f32; 2], radius: f32) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize, f32)> = None;
         for (i, s) in self.surfaces.iter().enumerate() {
-            for (k, c) in s.quad.iter().enumerate() {
+            for (k, c) in s.points().iter().enumerate() {
                 let d = ((c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2)).sqrt();
                 if d <= radius && best.is_none_or(|b| d < b.2) {
                     best = Some((i, k, d));
@@ -187,6 +267,25 @@ pub fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malha_divide_em_celulas_continuas_e_move_pontos() {
+        let mut s = Surface::default();
+        s.set_mesh(3);
+        assert_eq!(s.points().len(), 16);
+        let cells = s.cells();
+        assert_eq!(cells.len(), 9);
+        // células vizinhas dividem a borda; recortes cobrem 0..1
+        assert_eq!(cells[0].0[1], cells[1].0[0]);
+        assert!((cells[8].1[0] + cells[8].1[2] - 1.0).abs() < 1e-5);
+        // mexer o ponto do meio deforma só as células dele; o canto da malha move o quad
+        s.set_point(5, [0.45, 0.45]);
+        assert_eq!(s.cells()[0].0[2], [0.45, 0.45]);
+        s.set_point(15, [0.9, 0.9]);
+        assert_eq!(s.quad[2], [0.9, 0.9]);
+        s.set_mesh(0);
+        assert_eq!(s.cells().len(), 1);
+    }
 
     #[test]
     fn pega_o_canto_mais_perto_e_a_superficie_por_dentro() {

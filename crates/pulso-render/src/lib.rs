@@ -601,6 +601,11 @@ impl Renderer {
         self.read_texture(&self.final_.tex)
     }
 
+    /// Quadro final (para o mapping usar um renderizador extra como fonte).
+    pub fn final_view(&self) -> &wgpu::TextureView {
+        &self.final_.view
+    }
+
     /// Quadro sem logo nem limitador (o passe final já aplicado), na mesma
     /// orientação da saída. Fonte "tema" do mapping, que tem limitador próprio.
     pub fn theme_view(&self) -> &wgpu::TextureView {

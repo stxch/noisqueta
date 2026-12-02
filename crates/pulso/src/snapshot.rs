@@ -323,8 +323,19 @@ pub fn mapping_png(args: &[String]) -> Result<()> {
         surf[2].source = Source::Camera(cam_name.clone());
         surf[3].source = Source::Color([0.9, 0.1, 0.15]);
         surf[4].source = Source::Test;
+        // superfície 5 vira malha 3×3 com o meio empurrado (cortina/colcha)
+        let mut cortina = pulso_core::room::Surface { quad: surf[4].quad, ..Default::default() };
+        cortina.set_mesh(3);
+        for k in [5usize, 6, 9, 10] {
+            let q = cortina.points()[k];
+            cortina.set_point(k, [q[0], q[1] - 0.06]);
+        }
+        let base = surf.remove(4);
+        for (quad, crop) in cortina.cells() {
+            surf.push(SurfaceGpu { quad, crop, ..base.clone() });
+        }
         let mut enc = r.device().create_command_encoder(&Default::default());
-        m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false);
+        m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false, None);
         r.queue().submit([enc.finish()]);
         let px = r.read_texture(&tex)?;
         let path = format!("{out}-{suf}.png");

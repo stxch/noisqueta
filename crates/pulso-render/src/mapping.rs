@@ -24,6 +24,8 @@ pub enum Source {
     Test,
     /// Escada de 8 cinzas (calibrar a exposição da câmera).
     Steps,
+    /// Outro tema, desenhado à parte em baixa resolução (`compose` recebe a textura).
+    Extra,
 }
 
 /// Uma superfície pronta para a GPU.
@@ -91,14 +93,14 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let mode = s.misc.w;
   if (mode > 4.5) {
     // escada de 8 cinzas, do preto ao branco, com o número de degraus visível
-    col = vec3f(floor(uv.x * 8.0) / 7.0);
+    col = vec3f(floor(suv.x * 8.0) / 7.0);
   } else if (mode > 3.5) {
     col = nv12(suv);
   } else if (mode > 2.5) {
     // grade de calibração: quadriculado, cruz no centro e bordas
-    let c = floor(uv * 8.0);
+    let c = floor(suv * 8.0);
     let chk = f32((i32(c.x) + i32(c.y)) % 2 == 0);
-    let line = 1.0 - smoothstep(0.0, 0.006, min(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+    let line = 1.0 - smoothstep(0.0, 0.006, min(abs(suv.x - 0.5), abs(suv.y - 0.5)));
     col = mix(vec3f(0.12 + 0.2 * chk), vec3f(1.0), line);
   } else if (mode > 1.5) {
     col = s.col.rgb;
@@ -267,7 +269,7 @@ impl Mapper {
 
     /// Desenha as superfícies e escreve em `out` (a janela do projetor),
     /// passando pelo limitador de flash da projeção.
-    pub fn compose(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_format: wgpu::TextureFormat, size: (u32, u32), surfaces: &[SurfaceGpu], t: f32, safe: bool) {
+    pub fn compose(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_format: wgpu::TextureFormat, size: (u32, u32), surfaces: &[SurfaceGpu], t: f32, safe: bool, extra: Option<&wgpu::TextureView>) {
         let dev = &r.device;
         if size != self.size || out_format != self.out_format {
             self.pre = Self::target(dev, size.0, size.1);
@@ -293,6 +295,7 @@ impl Mapper {
                 Source::Color(c) => (2.0, None, [0.0; 2], *c),
                 Source::Test => (3.0, None, [0.0; 2], [0.0; 3]),
                 Source::Steps => (5.0, None, [0.0; 2], [0.0; 3]),
+                Source::Extra => (0.0, None, [0.0; 2], [0.0; 3]),
             };
             kinds.push((mode, cam, wh));
             let h = square_to_quad_inv(s.quad);
@@ -322,6 +325,7 @@ impl Mapper {
         };
         let bg_final = mk(&r.final_.view);
         let bg_theme = surfaces.iter().any(|s| s.source == Source::Theme && !s.mask).then(|| mk(r.theme_view()));
+        let bg_extra = extra.filter(|_| surfaces.iter().any(|s| s.source == Source::Extra && !s.mask)).map(&mk);
         let mut bg_cams: std::collections::HashMap<&String, wgpu::BindGroup> = Default::default();
         for (_, cam, _) in &kinds {
             if let Some(n) = cam {
@@ -346,6 +350,7 @@ impl Mapper {
                         let bg = match (&kinds[i].1, &s.source) {
                             (Some(n), _) => &bg_cams[n],
                             (None, Source::Theme) if !s.mask => bg_theme.as_ref().unwrap_or(&bg_final),
+                            (None, Source::Extra) if !s.mask => bg_extra.as_ref().unwrap_or(&bg_final),
                             _ => &bg_final,
                         };
                         p.set_bind_group(0, bg, &[(i as u64 * STRIDE) as u32]);

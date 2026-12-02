@@ -307,6 +307,11 @@ pub struct App {
     /// Arrastando: (superfície, canto ou None = a superfície inteira, último ponto).
     map_drag: Option<(usize, Option<usize>, [f32; 2])>,
     out_cursor: [f32; 2],
+    /// Ponto selecionado da superfície (ajuste fino pelo teclado).
+    map_point: Option<usize>,
+    /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
+    extra: Option<(ThemeId, pulso_render::Renderer)>,
+    extra_skip: bool,
     /// Coreografia das superfícies e Dual Director (só calculam com o mapping ligado).
     choreo: pulso_core::choreo::Choreo,
     dual: pulso_core::choreo::DualDirector,
@@ -458,6 +463,9 @@ impl App {
             map_sel: None,
             map_drag: None,
             out_cursor: [0.5, 0.5],
+            map_point: None,
+            extra: None,
+            extra_skip: false,
             choreo: Default::default(),
             dual: Default::default(),
             exp_guard: Default::default(),
@@ -1756,6 +1764,40 @@ impl App {
             return;
         }
         let PhysicalKey::Code(code) = ev.physical_key else { return };
+        // editor do mapping: setas movem o ponto selecionado (1 px; Shift = 10 px), Tab troca de ponto
+        if self.map_edit {
+            if let Some(i) = self.map_sel {
+                let (w, h) = self.gpu.as_ref().map(|g| (g.out.config.width.max(1) as f32, g.out.config.height.max(1) as f32)).unwrap_or((1920.0, 1080.0));
+                let step = if self.mods.shift_key() { 10.0 } else { 1.0 };
+                let d = match code {
+                    KeyCode::ArrowLeft => Some([-step / w, 0.0]),
+                    KeyCode::ArrowRight => Some([step / w, 0.0]),
+                    KeyCode::ArrowUp => Some([0.0, -step / h]),
+                    KeyCode::ArrowDown => Some([0.0, step / h]),
+                    _ => None,
+                };
+                if let Some(sf) = self.p.room.surfaces.get_mut(i) {
+                    let n = sf.points().len();
+                    if code == KeyCode::Tab {
+                        self.map_point = Some(self.map_point.map(|k| (k + 1) % n).unwrap_or(0));
+                        let msg = format!("Ponto {} de {} de \"{}\"", self.map_point.unwrap_or(0) + 1, n, sf.name);
+                        self.flash_msg(msg);
+                        return;
+                    }
+                    if let Some(d) = d {
+                        match self.map_point.filter(|&k| k < n) {
+                            Some(k) => {
+                                let p = sf.points()[k];
+                                sf.set_point(k, [p[0] + d[0], p[1] + d[1]]);
+                            }
+                            None => sf.shift(d),
+                        }
+                        self.dirty = true;
+                        return;
+                    }
+                }
+            }
+        }
         let digit = match code {
             KeyCode::Digit1 => Some(0),
             KeyCode::Digit2 => Some(1),
@@ -2166,6 +2208,38 @@ impl App {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("quadro") });
         g.renderer.gpu_begin(&mut enc);
         g.renderer.render(&mut enc, &frame);
+        // tema extra de uma superfície do mapping: um só, em 640×360; o Guard
+        // corta pela metade (otimização) ou desliga (proteção ou mais)
+        let want_extra = if self.p.room.enabled && self.guard.level < 2 {
+            self.p.room.surfaces.iter().filter(|s| !s.off && !s.mask).find_map(|s| s.source.strip_prefix("tema:").and_then(ThemeId::from_key))
+        } else {
+            None
+        };
+        match want_extra {
+            Some(t) => {
+                if self.extra.as_ref().is_none_or(|e| e.0 != t) {
+                    let t_new = Instant::now();
+                    match pulso_render::Renderer::new(g.renderer.device().clone(), g.renderer.queue().clone(), 640, 360) {
+                        Ok(r) => {
+                            log::info!("tema extra do mapping: {} pronto em {:.0} ms", t.key(), t_new.elapsed().as_secs_f32() * 1000.0);
+                            self.extra = Some((t, r));
+                        }
+                        Err(e) => log::warn!("tema extra do mapping: {e}"),
+                    }
+                }
+                self.extra_skip = !self.extra_skip;
+                if let Some((t, r)) = self.extra.as_mut() {
+                    if self.guard.level == 0 || !self.extra_skip {
+                        let tp = self.p.params_of(*t);
+                        let ef = Frame { theme: *t, tu: self.vis.theme_uniforms(&vs, &tp, false, 0.0), ou: self.vis.out_uniforms(&vs, &tp, &self.ctl.ms), tr: None, safety: SafetyFrame { overlay: None, ..frame.safety } };
+                        r.render(&mut enc, &ef);
+                    }
+                }
+            }
+            None => {
+                self.extra = None;
+            }
+        }
         if let Some(r) = self.rec.as_mut() {
             if let Some(idx) = r.want_frame() {
                 let pip = (self.p.rec.pip).then(|| {
@@ -2224,12 +2298,13 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| !s.off)
-                    .map(|(i, s)| {
+                    .flat_map(|(i, s)| {
                         let source = match s.source.as_str() {
                             "tema" => Source::Theme,
                             "cor" => Source::Color(s.color),
                             "teste" => Source::Test,
                             "escada" => Source::Steps,
+                            c if c.starts_with("tema:") && self.extra.is_some() => Source::Extra,
                             c if c.starts_with("camera:") && cams_ok => {
                                 let name = &c["camera:".len()..];
                                 // a câmera já decodificada pelo app sobe para a placa uma vez por quadro novo
@@ -2252,11 +2327,14 @@ impl App {
                             if self.map_edit { 1.0 } else { gains.get(gi - 1).copied().unwrap_or(1.0) }
                         };
                         let gain = if s.mask || self.map_edit { gain } else { gain * master };
-                        SurfaceGpu { quad: s.quad, opacity: s.opacity * gain, mask: s.mask, edit: self.map_edit, selected: self.map_sel == Some(i), source, crop: s.crop }
+                        // malha: cada célula é um corner pin com o seu pedaço da fonte
+                        let (op, ed, sel) = (s.opacity * gain, self.map_edit, self.map_sel == Some(i));
+                        s.cells().into_iter().map(move |(quad, crop)| SurfaceGpu { quad, opacity: op, mask: s.mask, edit: ed, selected: sel, source: source.clone(), crop }).collect::<Vec<_>>()
                     })
                     .collect();
                 mapper.keep_cameras(&used);
-                mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode);
+                let extra_view = self.extra.as_ref().map(|e| e.1.final_view());
+                mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode, extra_view);
                 g.renderer.gpu_mark(&mut enc, "mapping");
             } else {
                 g.renderer.blit(&mut enc, &view, g.out.config.format);
@@ -2694,14 +2772,8 @@ impl ApplicationHandler for App {
                 if let Some((i, corner, last)) = self.map_drag {
                     if let Some(sf) = self.p.room.surfaces.get_mut(i) {
                         match corner {
-                            Some(k) => sf.quad[k] = p,
-                            None => {
-                                let d = [p[0] - last[0], p[1] - last[1]];
-                                for c in &mut sf.quad {
-                                    c[0] += d[0];
-                                    c[1] += d[1];
-                                }
-                            }
+                            Some(k) => sf.set_point(k, p),
+                            None => sf.shift([p[0] - last[0], p[1] - last[1]]),
                         }
                     }
                     self.map_drag = Some((i, corner, p));
@@ -2712,9 +2784,11 @@ impl ApplicationHandler for App {
                     let p = self.out_cursor;
                     if let Some((i, k)) = self.p.room.pick_corner(p, 0.035) {
                         self.map_sel = Some(i);
+                        self.map_point = Some(k);
                         self.map_drag = Some((i, Some(k), p));
                     } else if let Some(i) = self.p.room.pick_surface(p) {
                         self.map_sel = Some(i);
+                        self.map_point = None;
                         self.map_drag = Some((i, None, p));
                     } else {
                         self.map_sel = None;
