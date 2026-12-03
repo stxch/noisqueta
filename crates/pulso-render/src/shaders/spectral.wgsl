@@ -51,9 +51,9 @@ fn lbl_ch(k: u32, i: u32) -> u32 {
   }
   if (k == 1u) { return select(26u, 24u, i == 0u); }
   switch i {
-    case 0u, 4u, 8u: { return 27u; }
+    case 0u, 5u, 8u: { return 27u; }
     case 1u: { return 24u; } case 2u: { return 13u; } case 3u, 9u: { return 25u; }
-    case 5u: { return 20u; } case 6u: { return 28u; } case 7u: { return 22u; }
+    case 4u: { return 20u; } case 6u: { return 28u; } case 7u: { return 22u; }
     default: { return 29u; }
   }
 }
@@ -78,6 +78,44 @@ fn seg(q: vec2f, a: vec2f, b: vec2f) -> f32 {
   let ab = b - a;
   let t = clamp(dot(q - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
   return length(q - a - ab * t);
+}
+
+// máscara do corpo pelo esqueleto (fase 4, sem modelo extra): tronco
+// (ombros + quadris) e braços como cápsulas. -1 = sem esqueleto.
+fn body_mask(qp: vec2f) -> f32 {
+  let nb = i32(u.vis[0].y);
+  if (nb == 0) { return -1.0; }
+  var m = 0.0;
+  for (var c = 0; c < 3; c++) {
+    if (c >= nb) { break; }
+    let base = 17 + c * 12;
+    let ls = u.vis[base]; let rs = u.vis[base + 1];
+    if (ls.z < 0.3 || rs.z < 0.3) { continue; }
+    let a = tex2scr(ls.xy) * u.res;
+    let b = tex2scr(rs.xy) * u.res;
+    let w = length(a - b);
+    var lh = u.vis[base + 6]; var rh = u.vis[base + 7];
+    // sem quadril visível (atrás da mesa): tronco desce 1,3 ombro
+    let down = vec2f(0.0, w * 1.3);
+    let c3 = select(b + down, tex2scr(rh.xy) * u.res, rh.z >= 0.3);
+    let c4 = select(a + down, tex2scr(lh.xy) * u.res, lh.z >= 0.3);
+    // tronco: duas cápsulas grossas (meio dos ombros → meio dos quadris)
+    let top = (a + b) * 0.5;
+    let bot = (c3 + c4) * 0.5;
+    m = max(m, 1.0 - smoothstep(w * 0.45, w * 0.6, seg(qp, top, bot)));
+    // braços
+    for (var s = 0; s < 2; s++) {
+      let sh = u.vis[base + s]; let el = u.vis[base + 2 + s]; let wr = u.vis[base + 4 + s];
+      let r = w * 0.16;
+      if (el.z >= 0.3) {
+        m = max(m, 1.0 - smoothstep(r, r * 1.5, seg(qp, tex2scr(sh.xy) * u.res, tex2scr(el.xy) * u.res)));
+        if (wr.z >= 0.3) {
+          m = max(m, 1.0 - smoothstep(r, r * 1.5, seg(qp, tex2scr(el.xy) * u.res, tex2scr(wr.xy) * u.res)));
+        }
+      }
+    }
+  }
+  return m;
 }
 
 fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
@@ -105,6 +143,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   var over = vec3f(0.0);
   var over_a = 0.0;
   let sc = max(2.0, floor(u.res.y / 200.0));
+  let bm = body_mask(qp);
   for (var i = 0; i < 8; i++) {
     if (i >= n) { break; }
     let b = u.vis[1 + i];
@@ -138,7 +177,9 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
         let w = q * 6.0 + vec2f(noise(q * 5.0 + u.t * 0.4), noise(q * 5.0 - u.t * 0.3)) * 2.5;
         let h = fract(noise(w) * 1.5 + u.t * 0.08 + u.hue);
         let fl = hue(vec3f(1.0, 0.25, 0.2), h) * 1.2;
-        let k = al * body * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
+        // com esqueleto, o fluido segue o corpo (tronco e braços); sem, a mancha
+        let shape = select(body, max(bm, body * 0.25), bm >= 0.0);
+        let k = al * shape * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
         col = mix(col, fl, k);
       }
     }

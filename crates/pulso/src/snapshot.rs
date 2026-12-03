@@ -232,7 +232,21 @@ pub fn run(args: &[String]) -> Result<()> {
             let mut v = crate::vision::Vision::default();
             let mut d = Vec::new();
             v.ornament(img.as_raw(), img.width(), img.height(), false, &mut d);
-            if let Some(b) = d.first().map(|x| x.b) {
+            let ia = std::env::var("NOISQUETA_IA").ok();
+            if let Some(dir) = &ia {
+                // detecção real (pulso --snapshot … com NOISQUETA_IA=<pasta dos modelos>)
+                let det = crate::detect::Detector::start(dir.into(), 30.0, false);
+                let t0 = std::time::Instant::now();
+                while det.with_output(|o| o.seq) == 0 && t0.elapsed().as_secs() < 60 {
+                    if let Some(e) = det.with_output(|o| o.err.clone()) {
+                        return Err(anyhow!(e));
+                    }
+                    det.offer(img.as_raw(), img.width(), img.height(), false);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                d = det.with_output(|o| o.dets.clone());
+            }
+            if let Some(b) = d.first().map(|x| x.b).filter(|_| ia.is_none()) {
                 let (cx, w, y0, h) = ((b[0] + b[2]) * 0.5, b[2] - b[0], b[1], b[3] - b[1]);
                 let pt = |x: f32, y: f32| [cx + x * w, y0 + y * h, 0.9];
                 d[0].kp = Some([pt(-0.25, 0.25), pt(0.25, 0.25), pt(-0.35, 0.45), pt(0.35, 0.45), pt(-0.2, 0.6), pt(0.3, 0.62), pt(-0.15, 0.7), pt(0.15, 0.7), pt(-0.15, 0.85), pt(0.15, 0.85), pt(0.0, 0.1), pt(0.0, 0.22)]);
@@ -241,7 +255,7 @@ pub fn run(args: &[String]) -> Result<()> {
             for _ in 0..12 {
                 v.update(&d, true, 1.0 / 30.0, 0.8);
             }
-            tu.vis = v.pack(true, 1.0, true, true, 0.0, s.sig.beat_count);
+            tu.vis = v.pack(ia.is_some(), 1.0, true, true, 0.0, s.sig.beat_count);
         }
     }
     let frame = Frame { theme: s.theme, tu, ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };

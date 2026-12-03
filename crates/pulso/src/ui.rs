@@ -749,6 +749,57 @@ fn look_section(ui: &mut egui::Ui, u: &mut UiCtx) {
 
 /// Logo por cima do visual: nada, escudo NQT ou o PNG do DJ.
 fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
+    section(ui, "Spectral (visão de máquina)", false, |ui| {
+        ui.label(RichText::new("Tema Spectral: corpos em lilás, caixas com rótulo e esqueleto. Funciona sem IA (caixas nas manchas claras, sem número); com a IA instalada, as caixas e o esqueleto são detecções reais, só no seu PC.").small().color(DIM));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("nível").small().color(DIM));
+            for (k, n, tip) in [("auto", "automático", "IA com esqueleto se estiver instalada e a máquina aguentar; senão só contornos."), ("contorno", "só contornos", "Sem IA."), ("caixas", "caixas (IA)", "Pessoas detectadas, sem esqueleto."), ("pose", "caixas + esqueleto (IA)", "Pessoas e pontos do corpo.")] {
+                if ui.selectable_label(u.p.spectral.nivel == k, n).on_hover_text(tip).clicked() {
+                    u.p.spectral.nivel = k.into();
+                    u.actions.push(Action::VisionRetry);
+                    u.changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&u.vision).small());
+            if !u.vision_installed && ui.small_button("baixar IA (~50 MB)").on_hover_text("ONNX Runtime com DirectML (Microsoft, MIT) + modelo RTMO-s (OpenMMLab, Apache-2.0). Roda só no seu PC, nada é enviado.").clicked() {
+                u.actions.push(Action::VisionInstall);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("estilo").small().color(DIM));
+            for (k, n) in [("ghost", "Ghost"), ("vigilancia", "Vigilância"), ("esqueleto", "Esqueleto"), ("blackout", "Blackout"), ("cromatico", "Corpo cromático")] {
+                if ui.selectable_label(u.p.spectral.preset == k, n).clicked() {
+                    u.p.spectral.preset = k.into();
+                    let s = &mut u.p.spectral;
+                    // estilos prontos = combinações das camadas
+                    (s.caixas, s.esqueleto, s.densidade, s.isolar, s.isolar_auto) = match k {
+                        "ghost" => (false, false, 0.0, 0.0, false),
+                        "esqueleto" => (false, true, 0.3, 0.0, false),
+                        "blackout" => (true, true, 0.5, 1.0, false),
+                        "cromatico" => (true, false, 0.8, 0.0, true),
+                        _ => (true, true, 0.6, 0.0, true),
+                    };
+                    if let Some(tp) = u.p.store.get_mut("spectral") {
+                        tp.solar = if k == "cromatico" { 0.9 } else if k == "ghost" { 0.0 } else { 0.35 };
+                    }
+                    u.changed = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            u.changed |= ui.checkbox(&mut u.p.spectral.caixas, "caixas").changed();
+            u.changed |= ui.checkbox(&mut u.p.spectral.esqueleto, "esqueleto").changed();
+            u.changed |= ui.checkbox(&mut u.p.spectral.isolar_auto, "apagar fora das caixas nos momentos").on_hover_text("No drop e num trecho de 4 batidas a cada 16.").changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("quantidade de caixas").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.densidade, 0.0..=1.0).show_value(false)).changed();
+            ui.label(RichText::new("apagar fora").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.isolar, 0.0..=1.0).show_value(false)).changed();
+        });
+    });
     section(ui, "Logo na tela", true, |ui| {
         ui.horizontal(|ui| {
             for (m, n) in [("nenhum", "nenhum"), ("escudo", "escudo NQT"), ("png", "meu logo (PNG)"), ("onda", "waveform do master")] {
@@ -1275,6 +1326,8 @@ pub struct MediaRow {
 }
 
 pub enum Action {
+    VisionInstall,
+    VisionRetry,
     SetSource(Source),
     RefreshDevices,
     SetTheme(ThemeId),
@@ -1429,6 +1482,9 @@ pub struct UiCtx<'a> {
     /// Perfil de gênero em uso (nome) e se veio da faixa/playlist.
     pub genre_now: &'static str,
     pub genre_from_set: bool,
+    /// Tema Spectral: linha de estado da IA e se ela está instalada.
+    pub vision: String,
+    pub vision_installed: bool,
 }
 
 const CB: Color32 = Color32::from_rgb(0xff, 0x2b, 0xd6);
@@ -1691,7 +1747,7 @@ const TABS: [&str; 6] = ["Ao vivo", "Câmeras", "Set", "Pads e FX", "Visual", "S
 fn tab_of(title: &str) -> usize {
     match title {
         "Meu perfil" | "Tema" | "Estilo do set" | "Transições" | "Blocos do set" => 0,
-        "Logo na tela" | "Brilho e ambiente" | "Mapping (projetor no quarto)" => 4,
+        "Logo na tela" | "Spectral (visão de máquina)" | "Brilho e ambiente" | "Mapping (projetor no quarto)" => 4,
         "Câmeras do set" | "Mídias" => 1,
         "Playlist do set" => 2,
         "Efeitos dos pads" | "DDJ-FLX4" => 3,

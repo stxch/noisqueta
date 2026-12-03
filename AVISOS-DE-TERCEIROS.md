@@ -21,3 +21,8 @@ produto.
 O FFmpeg incluído é o build `ffmpeg-master-latest-win64-lgpl` de
 <https://github.com/BtbN/FFmpeg-Builds>; o código-fonte correspondente está em
 <https://github.com/FFmpeg/FFmpeg> e nos scripts de build daquele repositório.
+
+## IA opcional do tema Spectral (baixada sob demanda, não vem no instalador)
+- **ort** (crate Rust, MIT/Apache-2.0) — compilado no app, carrega a biblioteca em tempo de execução.
+- **ONNX Runtime 1.24.4 com DirectML** (Microsoft, MIT) — `onnxruntime.dll`, baixada de nuget.org para `%APPDATA%\NOISQUETA\modelos` quando o usuário pede.
+- **RTMO-s** (OpenMMLab MMPose, Apache-2.0) — `rtmo-s.onnx`, baixado de download.openmmlab.com para a mesma pasta.

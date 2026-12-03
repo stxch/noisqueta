@@ -322,6 +322,13 @@ pub struct App {
     vision: crate::vision::Vision,
     vision_dets: Vec<crate::vision::Det>,
     vision_frame: u64,
+    detector: Option<crate::detect::Detector>,
+    vision_err: Option<String>,
+    vision_seq: u64,
+    vision_off_since: Option<Instant>,
+    vision_install: std::sync::Arc<std::sync::Mutex<String>>,
+    vision_installing: bool,
+    vision_real: bool,
     /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
     extra: Option<(ThemeId, pulso_render::Renderer)>,
     extra_skip: bool,
@@ -486,6 +493,13 @@ impl App {
             vision: Default::default(),
             vision_dets: Vec::new(),
             vision_frame: u64::MAX,
+            detector: None,
+            vision_err: None,
+            vision_seq: 0,
+            vision_off_since: None,
+            vision_install: Default::default(),
+            vision_installing: false,
+            vision_real: false,
             extra: None,
             extra_skip: false,
             choreo: Default::default(),
@@ -501,16 +515,63 @@ impl App {
     /// Caixas e esqueletos do tema Spectral para este quadro.
     fn spectral_vis(&mut self, vs: &pulso_core::Signals) -> [[f32; 4]; 64] {
         let sp = self.p.spectral.clone();
-        // quadro novo da câmera no ar → manchas claras (sem IA)
+        self.vision_off_since = None;
+        // IA: só com o nível pedindo, instalada, sem erro e sem a máquina apertada
+        let dir = crate::detect::models_dir();
+        let want_ai = sp.nivel != "contorno" && self.guard.level < 2 && self.vision_err.is_none() && !self.vision_installing && crate::detect::installed(&dir);
+        if !want_ai {
+            self.detector = None;
+        } else if self.detector.is_none() {
+            self.detector = Some(crate::detect::Detector::start(dir, 8.0, false));
+        }
+        if let Some(e) = self.detector.as_ref().and_then(|d| d.with_output(|o| o.err.clone())) {
+            self.flash_msg(format!("Spectral: {e}"));
+            self.vision_err = Some(e);
+            self.detector = None;
+        }
         let mut fresh = false;
-        if let Some(cam) = self.rig.cams.get(self.director.cur).filter(|c| c.alive()) {
-            if cam.frames != self.vision_frame {
-                self.vision_frame = cam.frames;
-                self.vision.ornament(&cam.buf, cam.w, cam.h, cam.nv12, &mut self.vision_dets);
+        let cam = self.rig.cams.get(self.director.cur).filter(|c| c.alive());
+        let new_frame = cam.is_some_and(|c| c.frames != self.vision_frame);
+        self.vision_real = false;
+        if let Some(d) = &self.detector {
+            // proteção (Guard 1): metade da cadência
+            *d.interval.lock().unwrap() = std::time::Duration::from_millis(if self.guard.level >= 1 { 333 } else { 166 });
+            if let Some(c) = cam.filter(|_| new_frame) {
+                if d.offer(&c.buf, c.w, c.h, c.nv12) {
+                    self.vision_frame = c.frames;
+                }
+            }
+            let pose = sp.nivel != "caixas";
+            let seq = d.with_output(|o| {
+                if o.backend.is_empty() {
+                    return None;
+                }
+                Some((o.seq, o.dets.clone()))
+            });
+            if let Some((seq, dets)) = seq {
+                self.vision_real = true;
+                if seq != self.vision_seq {
+                    self.vision_seq = seq;
+                    self.vision_dets = dets;
+                    if !pose {
+                        for x in &mut self.vision_dets {
+                            x.kp = None;
+                        }
+                    }
+                    fresh = true;
+                }
+            }
+        }
+        if !self.vision_real {
+            // sem IA (ou carregando): manchas claras do quadro novo
+            if let Some(c) = cam.filter(|_| new_frame) {
+                self.vision_frame = c.frames;
+                self.vision.ornament(&c.buf, c.w, c.h, c.nv12, &mut self.vision_dets);
                 fresh = true;
             }
         }
-        self.vision.update(&self.vision_dets, fresh, self.frame_dt, 0.8);
+        let ttl = if self.vision_real { 0.45 } else { 0.8 };
+        self.vision.update(&self.vision_dets, fresh, self.frame_dt, ttl);
         let drop = self.drop_at.map(|t| t.elapsed().as_secs_f32() < 4.0).unwrap_or(false);
         let mut density = (sp.densidade + vs.tension * 0.4).min(1.0);
         if drop {
@@ -518,7 +579,7 @@ impl App {
         }
         // isolar automático: um trecho de 4 batidas a cada 16, e no drop
         let isolate = if sp.isolar_auto { if drop || vs.beat_count % 16 >= 12 { 1.0 } else { sp.isolar } } else { sp.isolar };
-        self.vision.pack(false, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count)
+        self.vision.pack(self.vision_real, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count)
     }
 
     fn flash_msg(&mut self, m: impl Into<String>) {
@@ -1753,6 +1814,16 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Action::VisionInstall => {
+                if !self.vision_installing {
+                    self.vision_installing = true;
+                    *self.vision_install.lock().unwrap() = "começando…".into();
+                    crate::detect::install(crate::detect::models_dir(), self.vision_install.clone());
+                }
+            }
+            Action::VisionRetry => {
+                self.vision_err = None;
+            }
             Action::OverlayPick => {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Imagem com transparência", &["png", "webp"]).pick_file() {
                     self.p.overlay.png = p.display().to_string();
@@ -2221,9 +2292,16 @@ impl App {
         }
         if theme == pulso_core::ThemeId::Spectral {
             tu.vis = self.spectral_vis(&vs);
-        } else if !self.vision_dets.is_empty() {
-            self.vision.clear();
-            self.vision_dets.clear();
+        } else {
+            if !self.vision_dets.is_empty() {
+                self.vision.clear();
+                self.vision_dets.clear();
+            }
+            // fora do tema: a IA fica 30 s (volta rápida numa troca curta) e some
+            let since = *self.vision_off_since.get_or_insert_with(Instant::now);
+            if self.detector.is_some() && since.elapsed().as_secs() >= 30 {
+                self.detector = None;
+            }
         }
         let frame = Frame { theme, tu, ou, tr, safety };
 
@@ -2732,6 +2810,32 @@ impl App {
             }
         };
         let raw_input = g.egui_state.take_egui_input(&g.ctrl.window);
+        // estado da IA do tema Spectral
+        let vinst = crate::detect::installed(&crate::detect::models_dir());
+        let vstat = {
+            let inst = self.vision_install.lock().unwrap().clone();
+            if self.vision_installing && (inst.is_empty() || inst.starts_with("erro")) {
+                self.vision_installing = false;
+                self.vision_err = None;
+            }
+            if self.vision_installing {
+                inst
+            } else if inst.starts_with("erro") {
+                format!("download falhou: {}", &inst[5..].trim())
+            } else if let Some(e) = &self.vision_err {
+                e.clone()
+            } else if let Some(d) = &self.detector {
+                d.with_output(|o| if o.backend.is_empty() { "carregando a IA…".to_string() } else { format!("IA ligada ({}, {:.0} ms por análise)", o.backend, o.ms_avg) })
+            } else if !vinst {
+                "só contornos (IA não instalada)".into()
+            } else if self.p.spectral.nivel == "contorno" {
+                "só contornos (escolhido)".into()
+            } else if self.guard.level >= 2 {
+                "IA pausada: a máquina está no limite".into()
+            } else {
+                "IA pronta (liga com o tema no ar)".into()
+            }
+        };
         let mut u = UiCtx {
             map_edit: self.map_edit,
             map_sel: self.map_sel,
@@ -2789,6 +2893,8 @@ impl App {
             set: set_ui,
             genre_now: gname,
             genre_from_set: gauto,
+            vision: vstat,
+            vision_installed: vinst,
         };
         let out = g.egui_ctx.run(raw_input, |ctx| ui::draw(ctx, &mut u));
         let (actions, changed) = (std::mem::take(&mut u.actions), u.changed);

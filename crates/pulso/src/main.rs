@@ -16,6 +16,7 @@ mod guard;
 mod screencap;
 mod vis;
 mod vision;
+mod detect;
 
 /// Optimus/PowerXpress: usar a GPU dedicada (exportados pelo build.rs).
 #[no_mangle]
@@ -78,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // modos de linha de comando: no release (app de janela) liga ao console de quem chamou
-    if matches!(args.first().map(String::as_str), Some("--snapshot" | "--compare" | "--recuperar" | "--poc-mapping" | "--mapping-png")) {
+    if matches!(args.first().map(String::as_str), Some("--snapshot" | "--compare" | "--recuperar" | "--poc-mapping" | "--mapping-png" | "--visao")) {
         attach_console();
     }
     match args.first().map(String::as_str) {
@@ -87,6 +88,7 @@ fn main() -> anyhow::Result<()> {
         // prova de custo do Room Mapping (não usada pelo app)
         Some("--poc-mapping") => return snapshot::poc_mapping(),
         Some("--mapping-png") => return snapshot::mapping_png(&args[1..]),
+        Some("--visao") => return detect::bench(&args[1..]).map_err(|e| anyhow::anyhow!(e)),
         // pulso --recuperar [pasta]: transforma gravações interrompidas em MP4
         Some("--recuperar") => {
             let dir = args.get(1).map(std::path::PathBuf::from).unwrap_or_else(recorder::default_folder);
