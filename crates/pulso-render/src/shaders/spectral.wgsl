@@ -216,13 +216,28 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let bodyc = u.cm.rgb;
   let inb = 1.0;
   // constelação ligada: o corpo cheio apaga para a rede aparecer
-  let cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
+  var cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
   let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
   col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
+
+  // cortes (como no vídeo): a cada 0,1–0,3 s um "plano" diferente.
+  // 0 tudo, 1 só esqueleto, 2 caixas + esqueleto, 3 uma caixa vazia,
+  // 4 fluido numa caixa, 5 preto, 6 só a câmera
+  let cut = u.vis[56].y;
+  let st = floor(u.t * (3.5 + tension() * 3.0 + drop_k() * 4.0)) + u.bc * 7.0;
+  var scn = 0u;
+  if (hash(vec2f(st, 3.7)) < cut) { scn = 1u + min(u32(hash(vec2f(st, 8.1)) * 6.0), 5u); }
+  let camL = select(0.0, 1.0, scn == 0u || scn == 6u);
+  let boxL = scn == 0u || scn == 2u || scn == 3u || scn == 4u;
+  let skL = scn == 0u || scn == 1u || scn == 2u;
+  let fluidL = scn == 4u;
+  let nbx = i32(u.vis[0].x);
+  let selb = select(-1, i32(hash(vec2f(st, 5.5)) * f32(max(nbx, 1))), scn == 3u || scn == 4u);
+  col = mix(u.cb.rgb, col, camL);
 
   let n = i32(u.vis[0].x);
   let real = u.vis[0].z;
@@ -238,7 +253,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     let b = u.vis[1 + i];
     let mt = u.vis[9 + i];
     let al = mt.z;
-    if (al <= 0.01) { continue; }
+    if (al <= 0.01 || !boxL || (selb >= 0 && i != selb)) { continue; }
     let s0 = tex2scr(b.xy);
     let s1 = tex2scr(b.zw);
     let lo0 = min(s0, s1) * u.res;
@@ -255,7 +270,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     // longe da borda e fora da caixa: nada a desenhar (o rótulo fica acima, até 9 escalas)
     if (sd > 12.0 && !(qp.y < lo.y && qp.y > lo.y - 10.0 * sc && qp.x > lo.x - 4.0 && qp.x < max(hi.x, lo.x + 80.0 * sc))) { continue; }
     // recheio: troca a cada 8 batidas
-    let mode = select(0u, 2u, hash(vec2f(mt.w, floor(u.bc / 8.0))) > 0.7 - drop_k() * 0.5);
+    let mode = select(select(0u, 2u, fluidL), 2u, hash(vec2f(mt.w, floor(u.bc / 8.0))) > 0.7 - drop_k() * 0.5);
     if (ins > 0.5) {
       if (mode == 1u) {
         // espelho cinza com trama
@@ -276,8 +291,8 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
         let fl = min(hue(vec3f(1.0, 0.15, 0.25), fract(nn * 0.35)) * 1.5 + vec3f(0.1), vec3f(1.0)) * (0.15 + 0.85 * edge);
         // com esqueleto, o fluido segue o corpo (tronco e braços); sem, a mancha
         let bm = body_mask(qp);
-        let shape = select(body, max(bm, body * 0.25), bm >= 0.0);
-        let k = al * shape * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
+        let shape = select(body, select(max(bm, body * 0.25), bm, fluidL), bm >= 0.0);
+        let k = al * shape * select(clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0), 1.0, fluidL);
         col = mix(col, fl * 0.6, k * inb);
       }
     }
@@ -308,6 +323,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     over = mix(over, bc, t * al);
     over_a = max(over_a, t * al);
   }
+  cst *= camL;
   if (cst > 0.01 && u.vis[63].w > 0.5) {
     let qp0 = vec2f(uv.x, 1.0 - uv.y) * u.res;
     let cell = u.res.y / 44.0;
@@ -322,7 +338,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   _ = isolate;
 
   // esqueletos
-  let nb = i32(u.vis[0].y);
+  let nb = select(0, i32(u.vis[0].y), skL);
   for (var c = 0; c < 3; c++) {
     if (c >= nb) { break; }
     let base = 17 + c * 12;

@@ -798,6 +798,8 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.densidade, 0.0..=1.0).show_value(false)).changed();
             ui.label(RichText::new("constelação").small().color(DIM));
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.constelacao, 0.0..=1.0).show_value(false)).on_hover_text("Pontos ligados por linhas dentro dos corpos.").changed();
+            ui.label(RichText::new("cortes").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.cortes, 0.0..=1.0).show_value(false)).on_hover_text("Troca de plano a cada 0,1–0,3 s, como no vídeo: só esqueleto, caixa vazia, fluido, preto. Mais rápido com tensão e no drop.").changed();
             ui.label(RichText::new("corpo cheio").small().color(DIM));
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.corpo, 0.0..=1.0).show_value(false)).on_hover_text("Com a constelação: 0 = só a rede, 1 = corpo lilás inteiro.").changed();
         });

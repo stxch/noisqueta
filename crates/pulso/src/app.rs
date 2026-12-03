@@ -589,6 +589,7 @@ impl App {
         v[63][1] = sp.constelacao;
         v[63][2] = sp.corpo;
         v[56][0] = if sp.inverter { 1.0 } else { 0.0 };
+        v[56][1] = sp.cortes;
         v
     }
 

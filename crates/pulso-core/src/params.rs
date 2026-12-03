@@ -297,12 +297,16 @@ pub struct SpectralConfig {
     /// Inverte a luz da câmera: o escuro vira corpo, a parede clara vira fundo preto.
     #[serde(default = "yes")]
     pub inverter: bool,
+    /// Cortes rápidos entre planos (só esqueleto, caixa vazia, fluido, preto...): 0 parado, 1 sempre cortando.
+    #[serde(default = "cortes")]
+    pub cortes: f32,
 }
+fn cortes() -> f32 { 0.7 }
 fn yes() -> bool { false }
 
 impl Default for SpectralConfig {
     fn default() -> Self {
-        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.35, corpo: 0.55, inverter: false }
+        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.35, corpo: 0.55, inverter: false, cortes: 0.7 }
     }
 }
 
