@@ -143,6 +143,9 @@ pub struct RoomConfig {
     /// Canto 3D: de onde se olha (ilusão de perspectiva), em unidades da sala
     /// (paredes de 1×1, quina em 0,0,0). Padrão: na frente da quina, na altura do rosto.
     pub eye: [f32; 3],
+    /// Fonte "tela" (experimental): região da área de trabalho espelhada
+    /// (x, y, largura, altura em pixels), ex.: as waveforms do Rekordbox.
+    pub screen_region: [i32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -210,6 +213,7 @@ impl Default for RoomConfig {
             cam_guard: true,
             proj_max: 1.0,
             eye: [-1.4, -0.75, 1.4],
+            screen_region: [0, 0, 0, 0],
         }
     }
 }

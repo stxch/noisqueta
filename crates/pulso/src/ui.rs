@@ -449,6 +449,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     "escada" => "escada de cinza".to_string(),
                     c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
                     c if c.starts_with("tema:") => format!("tema {}", pulso_core::ThemeId::from_key(&c["tema:".len()..]).map(|t| t.def().name).unwrap_or("?")),
+                    "tela" => "tela (Rekordbox, experimental)".to_string(),
                     "onda:rgb" => "waveform do master (RGB)".to_string(),
                     "onda:mono" => "waveform do master (cor)".to_string(),
                     "onda:fosforo" => "waveform do master (fósforo)".to_string(),
@@ -481,6 +482,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                         pick(ui, format!("camera:{n}"), &format!("câmera {n}"));
                     }
                     pick(ui, "onda:rgb".into(), "waveform do master (RGB por banda)");
+                    pick(ui, "tela".into(), "tela: espelhar região (waveforms do Rekordbox, experimental)");
                     pick(ui, "onda:mono".into(), "waveform do master (uma cor)");
                     pick(ui, "onda:fosforo".into(), "waveform do master (fósforo)");
                     pick(ui, "cor".into(), "cor");
@@ -517,6 +519,24 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         if let Some(i) = del {
             u.p.room.surfaces.remove(i);
             u.changed = true;
+        }
+        if u.p.room.surfaces.iter().any(|s| s.source == "tela") {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("tela").small().color(DIM)).on_hover_text("Espelha uma região da tela (ex.: as waveforms dos decks no Rekordbox). Só funciona com a região visível; mostra tudo o que estiver ali, inclusive nomes de faixa. Experimental.");
+                if ui.small_button("pegar o Rekordbox").on_hover_text("Acha a janela do Rekordbox e sugere a faixa das waveforms (ajuste os números se precisar).").clicked() {
+                    match crate::screencap::find_rekordbox() {
+                        Some(w) => {
+                            u.p.room.screen_region = crate::screencap::suggest(w);
+                            u.changed = true;
+                        }
+                        None => u.actions.push(Action::Msg("Rekordbox não encontrado na tela (deixe a janela visível).".into())),
+                    }
+                }
+                for (k, n) in ["x", "y", "largura", "altura"].iter().enumerate() {
+                    ui.label(RichText::new(*n).small());
+                    u.changed |= ui.add(egui::DragValue::new(&mut u.p.room.screen_region[k]).range(if k < 2 { -8000..=8000 } else { 0..=8000 })).changed();
+                }
+            });
         }
         if u.p.room.surfaces.iter().any(|s| s.p3.is_some()) {
             ui.horizontal(|ui| {

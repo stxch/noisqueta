@@ -315,6 +315,9 @@ pub struct App {
     wave: pulso_core::wave::WaveHistory,
     wave_buf: Vec<u8>,
     wave_n: u64,
+    /// Captura de tela (fonte "tela", experimental): só existe com alguma superfície usando.
+    screencap: Option<crate::screencap::ScreenCap>,
+    screen_seq: u64,
     /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
     extra: Option<(ThemeId, pulso_render::Renderer)>,
     extra_skip: bool,
@@ -474,6 +477,8 @@ impl App {
             wave: Default::default(),
             wave_buf: Vec::new(),
             wave_n: 0,
+            screencap: None,
+            screen_seq: 0,
             extra: None,
             extra_skip: false,
             choreo: Default::default(),
@@ -2291,6 +2296,24 @@ impl App {
                 // Guard em proteção ou mais: câmeras extras viram o visual final (sem envio extra)
                 let cams_ok = self.guard.level < 2;
                 let mut used: Vec<String> = Vec::new();
+                // captura de tela (experimental): só enquanto alguma superfície usa
+                let reg = self.p.room.screen_region;
+                if self.p.room.surfaces.iter().any(|s| !s.off && s.source == "tela") && reg[2] > 0 && reg[3] > 0 {
+                    if self.screencap.as_ref().is_none_or(|c| c.region != reg) {
+                        self.screencap = Some(crate::screencap::ScreenCap::start(reg));
+                    }
+                    if let Some(c) = &self.screencap {
+                        if let Ok(shot) = c.shot.lock() {
+                            if shot.seq != self.screen_seq && !shot.rgba.is_empty() {
+                                self.screen_seq = shot.seq;
+                                mapper.set_camera(&g.renderer, "__tela", shot.w, shot.h, false, shot.seq, &shot.rgba);
+                            }
+                        }
+                    }
+                    used.push("__tela".to_string());
+                } else {
+                    self.screencap = None;
+                }
                 // waveform do master: só quando alguma superfície mostra
                 if self.p.room.surfaces.iter().any(|s| !s.off && s.source.starts_with("onda:")) {
                     self.wave.row(&mut self.wave_buf);
@@ -2337,6 +2360,7 @@ impl App {
                             "canto:grade" => Source::Corner(2),
                             "canto:tunel" => Source::Corner(3),
                             "canto:ilusao" => Source::Corner(4),
+                            "tela" if self.screencap.is_some() => Source::Camera("__tela".into()),
                             "onda:rgb" => Source::Wave(0),
                             "onda:mono" => Source::Wave(1),
                             "onda:fosforo" => Source::Wave(2),

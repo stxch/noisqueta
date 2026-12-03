@@ -13,6 +13,7 @@ mod grab;
 mod telemetry;
 mod dynres;
 mod guard;
+mod screencap;
 mod vis;
 
 /// Optimus/PowerXpress: usar a GPU dedicada (exportados pelo build.rs).
