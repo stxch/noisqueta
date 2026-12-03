@@ -255,7 +255,23 @@ pub fn run(args: &[String]) -> Result<()> {
             for _ in 0..12 {
                 v.update(&d, true, 1.0 / 30.0, 0.8);
             }
+            if ia.is_none() {
+                for x in &mut d {
+                    x.kp = None;
+                }
+                for _ in 0..12 {
+                    v.update(&d, true, 1.0 / 30.0, 0.8);
+                }
+            }
+            v.build_mask(Some((img.as_raw(), img.width(), img.height(), false)));
             tu.vis = v.pack(ia.is_some(), 1.0, true, true, 0.0, s.sig.beat_count);
+            let sp = pulso_core::params::SpectralConfig::default();
+            let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+            tu.vis[63][1] = env("NOISQUETA_CONSTEL", sp.constelacao);
+            tu.vis[63][2] = env("NOISQUETA_CORPO", sp.corpo);
+            if env("NOISQUETA_CAIXAS", 1.0) < 0.5 {
+                tu.vis[0][0] = 0.0;
+            }
         }
     }
     let frame = Frame { theme: s.theme, tu, ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };

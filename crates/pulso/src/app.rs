@@ -513,7 +513,7 @@ impl App {
     }
 
     /// Caixas e esqueletos do tema Spectral para este quadro.
-    fn spectral_vis(&mut self, vs: &pulso_core::Signals) -> [[f32; 4]; 64] {
+    fn spectral_vis(&mut self, vs: &pulso_core::Signals) -> [[f32; 4]; 128] {
         let sp = self.p.spectral.clone();
         self.vision_off_since = None;
         // IA: só com o nível pedindo, instalada, sem erro e sem a máquina apertada
@@ -579,7 +579,16 @@ impl App {
         }
         // isolar automático: um trecho de 4 batidas a cada 16, e no drop
         let isolate = if sp.isolar_auto { if drop || vs.beat_count % 16 >= 12 { 1.0 } else { sp.isolar } } else { sp.isolar };
-        self.vision.pack(self.vision_real, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count)
+        if sp.constelacao > 0.01 {
+            let cam = self.rig.cams.get(self.director.cur).filter(|c| c.alive());
+            self.vision.build_mask(cam.map(|c| (c.buf.as_slice(), c.w, c.h, c.nv12)));
+        } else {
+            self.vision.mask_ok = false;
+        }
+        let mut v = self.vision.pack(self.vision_real, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count);
+        v[63][1] = sp.constelacao;
+        v[63][2] = sp.corpo;
+        v
     }
 
     fn flash_msg(&mut self, m: impl Into<String>) {

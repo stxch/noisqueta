@@ -32,6 +32,9 @@ struct Track {
 
 #[derive(Default)]
 pub struct Vision {
+    /// Máscara do corpo 96×54 (coordenadas da câmera) em bits, para a constelação.
+    pub bits: Vec<u32>,
+    pub mask_ok: bool,
     /// Luz média do último quadro analisado (o shader apaga o que está abaixo).
     pub mean: f32,
     tracks: Vec<Track>,
@@ -57,6 +60,8 @@ fn hash(a: u32, b: u32) -> f32 {
     (h & 0xFFFF) as f32 / 65535.0
 }
 
+pub const MW: usize = 96;
+pub const MH: usize = 54;
 const GW: usize = 40;
 const GH: usize = 22;
 
@@ -196,6 +201,95 @@ impl Vision {
         self.tracks.retain(|t| t.age < ttl);
     }
 
+    /// Máscara do corpo para a constelação: pelo esqueleto (tronco, braços,
+    /// pernas, cabeça) quando houver; senão, onde o quadro é mais claro que a
+    /// média. `frame` = (buf, w, h, nv12) da câmera no ar.
+    pub fn build_mask(&mut self, frame: Option<(&[u8], u32, u32, bool)>) {
+        self.bits.clear();
+        self.bits.resize(MW * MH / 32, 0);
+        self.mask_ok = false;
+        let Some((buf, w, h, nv12)) = frame else { return };
+        let (wf, hf) = (w as f32, h as f32);
+        let bodies: Vec<&[[f32; 3]; KP]> = self.tracks.iter().filter(|t| t.alpha > 0.3).filter_map(|t| t.kp.as_ref()).collect();
+        let set = |x: usize, y: usize, bits: &mut Vec<u32>| {
+            let i = y * MW + x;
+            bits[i / 32] |= 1 << (i % 32);
+        };
+        if !bodies.is_empty() {
+            // cápsulas em pixels da câmera
+            let px = |p: [f32; 3]| (p[0] * wf, p[1] * hf);
+            let seg = |q: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+                let (abx, aby) = (b.0 - a.0, b.1 - a.1);
+                let t = (((q.0 - a.0) * abx + (q.1 - a.1) * aby) / (abx * abx + aby * aby).max(1e-6)).clamp(0.0, 1.0);
+                ((q.0 - a.0 - abx * t).powi(2) + (q.1 - a.1 - aby * t).powi(2)).sqrt()
+            };
+            for y in 0..MH {
+                for x in 0..MW {
+                    let q = ((x as f32 + 0.5) / MW as f32 * wf, (y as f32 + 0.5) / MH as f32 * hf);
+                    let inside = bodies.iter().any(|k| {
+                        let ok = |p: [f32; 3]| p[2] >= 0.3;
+                        let (ls, rs) = (k[0], k[1]);
+                        if !ok(ls) || !ok(rs) {
+                            return false;
+                        }
+                        let (a, b) = (px(ls), px(rs));
+                        let w = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt().max(4.0);
+                        let down = |p: (f32, f32)| (p.0, p.1 + w * 1.3);
+                        let c3 = if ok(k[7]) { px(k[7]) } else { down(b) };
+                        let c4 = if ok(k[6]) { px(k[6]) } else { down(a) };
+                        let top = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+                        let bot = ((c3.0 + c4.0) * 0.5, (c3.1 + c4.1) * 0.5);
+                        // tronco: começa um pouco abaixo dos ombros (a ponta redonda não sobe na parede)
+                        let top2 = (top.0, top.1 + w * 0.3);
+                        if seg(q, top2, bot) < w * 0.45 || seg(q, a, b) < w * 0.15 {
+                            return true;
+                        }
+                        if ok(k[10]) {
+                            let hc = px(k[10]);
+                            if ((q.0 - hc.0).powi(2) + (q.1 - hc.1).powi(2)).sqrt() < w * 0.4 || seg(q, hc, top) < w * 0.18 {
+                                return true;
+                            }
+                        }
+                        for s in 0..2 {
+                            let (sh, el, wr, hp, kn) = (k[s], k[2 + s], k[4 + s], k[6 + s], k[8 + s]);
+                            if ok(el) && (seg(q, px(sh), px(el)) < w * 0.2 || (ok(wr) && seg(q, px(el), px(wr)) < w * 0.18)) {
+                                return true;
+                            }
+                            if ok(hp) && ok(kn) && seg(q, px(hp), px(kn)) < w * 0.25 {
+                                return true;
+                            }
+                        }
+                        false
+                    });
+                    if inside {
+                        set(x, y, &mut self.bits);
+                    }
+                }
+            }
+        } else {
+            let (wu, hu) = (w as usize, h as usize);
+            if wu < MW || hu < MH || buf.len() < if nv12 { wu * hu } else { wu * hu * 4 } {
+                return;
+            }
+            let th = (self.mean * 1.15 + 0.06).max(0.12);
+            for y in 0..MH {
+                for x in 0..MW {
+                    let (sx, sy) = ((x * 2 + 1) * wu / (MW * 2), (y * 2 + 1) * hu / (MH * 2));
+                    let l = if nv12 {
+                        ((buf[sy * wu + sx] as f32 - 16.0) / 219.0).clamp(0.0, 1.0)
+                    } else {
+                        let o = (sy * wu + sx) * 4;
+                        (0.299 * buf[o] as f32 + 0.587 * buf[o + 1] as f32 + 0.114 * buf[o + 2] as f32) / 255.0
+                    };
+                    if l >= th {
+                        set(x, y, &mut self.bits);
+                    }
+                }
+            }
+        }
+        self.mask_ok = true;
+    }
+
     pub fn clear(&mut self) {
         self.tracks.clear();
     }
@@ -203,8 +297,8 @@ impl Vision {
     /// Empacota para `ThemeUniforms::vis`.
     /// `density` 0..1 = quantas caixas aparecem (intermitência por 4 batidas);
     /// `boxes`/`skeleton` ligam cada camada; `isolate` 0..1 apaga fora das caixas.
-    pub fn pack(&self, real: bool, density: f32, boxes: bool, skeleton: bool, isolate: f32, beat_count: u32) -> [[f32; 4]; 64] {
-        let mut v = [[0.0f32; 4]; 64];
+    pub fn pack(&self, real: bool, density: f32, boxes: bool, skeleton: bool, isolate: f32, beat_count: u32) -> [[f32; 4]; 128] {
+        let mut v = [[0.0f32; 4]; 128];
         // papel: DJ = a caixa mais central e baixa (atrás da mesa), uma só
         let dj = self
             .tracks
@@ -226,14 +320,35 @@ impl Vision {
             }
             if skeleton && nb < 3 {
                 if let Some(kp) = &t.kp {
+                    let mut bb = [1.0f32, 1.0, 0.0, 0.0];
                     for (k, p) in kp.iter().enumerate() {
                         v[17 + nb * KP + k] = [p[0], p[1], p[2] * t.alpha, 0.0];
+                        if p[2] >= 0.3 {
+                            bb = [bb[0].min(p[0]), bb[1].min(p[1]), bb[2].max(p[0]), bb[3].max(p[1])];
+                        }
                     }
+                    // caixa dos pontos (o shader pula o resto da tela)
+                    v[53 + nb] = bb;
                     nb += 1;
                 }
             }
         }
-        v[63] = [self.mean, 0.0, 0.0, 0.0];
+        v[63] = [self.mean, 0.0, 0.0, if self.mask_ok { 1.0 } else { 0.0 }];
+        if self.mask_ok {
+            // 24 bits por número (inteiro exato no f32; padrões de bits crus viram
+            // denormais e o driver zera)
+            let bit = |i: usize| (self.bits[i / 32] >> (i % 32)) & 1;
+            for c in 0..(MW * MH).div_ceil(24) {
+                let mut n = 0u32;
+                for k in 0..24 {
+                    let i = c * 24 + k;
+                    if i < MW * MH {
+                        n |= bit(i) << k;
+                    }
+                }
+                v[64 + c / 4][c % 4] = n as f32;
+            }
+        }
         v[0] = [n as f32, nb as f32, if real { 1.0 } else { 0.0 }, isolate];
         v
     }
@@ -272,5 +387,34 @@ mod tests {
             v.update(&[], true, 1.0 / 30.0, 0.4);
         }
         assert_eq!(v.pack(false, 1.0, true, true, 0.0, 0)[0][0], 0.0);
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    #[test]
+    fn mascara_do_esqueleto_fica_no_corpo() {
+        let mut v = Vision::default();
+        let pt = |x: f32, y: f32| [x, y, 0.9];
+        let kp = [pt(0.4, 0.4), pt(0.6, 0.4), pt(0.35, 0.55), pt(0.65, 0.55), pt(0.33, 0.7), pt(0.67, 0.7), pt(0.45, 0.75), pt(0.55, 0.75), pt(0.45, 0.9), pt(0.55, 0.9), pt(0.5, 0.25), pt(0.5, 0.4)];
+        let d = [Det { b: [0.3, 0.2, 0.7, 1.0], conf: 0.9, kp: Some(kp) }];
+        for _ in 0..10 {
+            v.update(&d, true, 1.0 / 30.0, 0.5);
+        }
+        let buf = vec![0u8; 320 * 180 * 4];
+        v.build_mask(Some((&buf, 320, 180, false)));
+        let bit = |x: usize, y: usize| (v.bits[(y * MW + x) / 32] >> ((y * MW + x) % 32)) & 1;
+        let mut s = String::new();
+        for y in (0..MH).step_by(3) {
+            for x in (0..MW).step_by(2) {
+                s.push(if bit(x, y) == 1 { '#' } else { '.' });
+            }
+            s.push('\n');
+        }
+        println!("{s}");
+        assert_eq!(bit(MW / 2, MH * 6 / 10), 1, "tronco");
+        assert_eq!(bit(2, MH / 2), 0, "borda esquerda vazia");
+        assert_eq!(bit(MW - 3, MH / 2), 0, "borda direita vazia");
     }
 }

@@ -102,7 +102,22 @@ fn body_mask(qp: vec2f) -> f32 {
     // tronco: duas cápsulas grossas (meio dos ombros → meio dos quadris)
     let top = (a + b) * 0.5;
     let bot = (c3 + c4) * 0.5;
-    m = max(m, 1.0 - smoothstep(w * 0.45, w * 0.6, seg(qp, top, bot)));
+    let top2 = top + vec2f(0.0, w * 0.3);
+    m = max(m, 1.0 - smoothstep(w * 0.4, w * 0.5, seg(qp, top2, bot)));
+    m = max(m, 1.0 - smoothstep(w * 0.12, w * 0.18, seg(qp, a, b)));
+    // cabeça (nariz) e pernas (quadril → joelho)
+    let nose = u.vis[base + 10];
+    if (nose.z >= 0.3) {
+      let hc = tex2scr(nose.xy) * u.res;
+      m = max(m, 1.0 - smoothstep(w * 0.32, w * 0.42, length(qp - hc)));
+      m = max(m, 1.0 - smoothstep(w * 0.14, w * 0.2, seg(qp, hc, top)));
+    }
+    for (var s = 0; s < 2; s++) {
+      let hp = u.vis[base + 6 + s]; let kn = u.vis[base + 8 + s];
+      if (hp.z >= 0.3 && kn.z >= 0.3) {
+        m = max(m, 1.0 - smoothstep(w * 0.2, w * 0.28, seg(qp, tex2scr(hp.xy) * u.res, tex2scr(kn.xy) * u.res)));
+      }
+    }
     // braços
     for (var s = 0; s < 2; s++) {
       let sh = u.vis[base + s]; let el = u.vis[base + 2 + s]; let wr = u.vis[base + 4 + s];
@@ -118,6 +133,62 @@ fn body_mask(qp: vec2f) -> f32 {
   return m;
 }
 
+// tela (0..1, y para baixo) -> quadro da câmera (inverso de tex2scr)
+fn scr2tex(s: vec2f) -> vec2f {
+  let ra = u.res.x / u.res.y;
+  let ta = u.texres.x / max(u.texres.y, 1.0);
+  let p = vec2f((s.x - 0.5) * ra, 0.5 - s.y);
+  var c = select(vec2f(p.x / ta, p.y), vec2f(p.x / ra, p.y * ta / ra), ra > ta);
+  if (u.mir > 0.5) { c.x = -c.x; }
+  return vec2f(c.x + 0.5, 0.5 - c.y);
+}
+
+// bit da máscara do corpo 96×54 (u.vis[64..118], 24 bits por número)
+fn mbit(t: vec2f) -> f32 {
+  if (t.x < 0.0 || t.y < 0.0 || t.x >= 1.0 || t.y >= 1.0) { return 0.0; }
+  let i = u32(t.y * 54.0) * 96u + u32(t.x * 96.0);
+  let c = i / 24u;
+  let v = u32(u.vis[64u + c / 4u][c % 4u] + 0.5);
+  return f32((v >> (i % 24u)) & 1u);
+}
+
+// constelação: um ponto sorteado por célula, vivo só onde há corpo; linhas
+// entre pontos vivos próximos (rede de plexo). Devolve (linhas, pontos).
+fn constel(qp: vec2f, cell: f32, g: f32, dens: f32, reach: f32) -> vec2f {
+  let c = floor(qp / cell);
+  var pts: array<vec3f, 9>;
+  for (var j = 0; j < 9; j++) {
+    let id = c + vec2f(f32(j % 3) - 1.0, f32(j / 3) - 1.0);
+    let h = vec2f(hash(id), hash(id + vec2f(17.3, 4.1)));
+    // respira devagar; o kick dá um tranco
+    let wob = vec2f(sin(u.t * 0.7 + h.x * 6.28), cos(u.t * 0.6 + h.y * 6.28)) * (0.08 + u.beat * 0.06);
+    let pp = (id + 0.15 + 0.7 * h + wob) * cell;
+    let inb = mbit(scr2tex(pp / u.res));
+    let alive = inb * step(hash(id + vec2f(3.1, 9.7)), dens);
+    pts[j] = vec3f(pp, alive);
+  }
+  var ln = 0.0;
+  var dt = 0.0;
+  for (var a = 0; a < 9; a++) {
+    let pa = pts[a];
+    if (pa.z < 0.5) { continue; }
+    let dd = length(qp - pa.xy);
+    // ponto + halo
+    dt = max(dt, 1.0 - smoothstep(1.0, 2.4, dd) + exp(-dd / 4.0) * 0.35);
+    for (var b = a + 1; b < 9; b++) {
+      let pb = pts[b];
+      if (pb.z < 0.5) { continue; }
+      let L = length(pa.xy - pb.xy);
+      if (L > cell * reach) { continue; }
+      // linha mais fraca quanto mais longa
+      let sd = seg(qp, pa.xy, pb.xy);
+      let fade = 1.0 - L / (cell * reach);
+      ln = max(ln, (line1(sd, 0.9) * 0.85 + exp(-sd / 2.5) * 0.25) * (0.35 + 0.65 * fade));
+    }
+  }
+  return vec2f(ln, dt);
+}
+
 fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let p = kal(rot(u.rot * 0.2) * p_in);
   let mk = spec_mask(p);
@@ -128,9 +199,15 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   det = mix(det, body * (1.0 - det), inv);
   let px = 1.0 / u.res.y;
   let pulse = 1.0 + u.beat * u.zoom * 0.6;
+  let pal = hash(vec2f(floor(u.bc / 16.0), 5.0));
+  var bodyc = u.cm.rgb;
+  if (pal > 0.85) { bodyc = vec3f(0.92, 0.92, 0.95); } else if (pal > 0.7) { bodyc = vec3f(0.22, 0.22, 1.0); }
+  // constelação ligada: o corpo cheio apaga para a rede aparecer
+  let cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
+  let fill = mix(1.0, u.vis[63].z, clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
-  col = mix(col, u.cm.rgb * (0.85 + 0.3 * u.beat * u.zoom), body);
-  col = mix(col, u.ch.rgb, det * u.mix);
+  col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
+  col = mix(col, u.ch.rgb, det * u.mix * fill);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
 
@@ -143,7 +220,6 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   var over = vec3f(0.0);
   var over_a = 0.0;
   let sc = max(2.0, floor(u.res.y / 200.0));
-  let bm = body_mask(qp);
   for (var i = 0; i < 8; i++) {
     if (i >= n) { break; }
     let b = u.vis[1 + i];
@@ -160,6 +236,8 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     let sd = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0);
     let ins = step(sd, 0.0);
     inside_any = max(inside_any, ins * al);
+    // longe da borda e fora da caixa: nada a desenhar (o rótulo fica acima, até 9 escalas)
+    if (sd > 12.0 && !(qp.y < lo.y && qp.y > lo.y - 10.0 * sc && qp.x > lo.x - 4.0 && qp.x < max(hi.x, lo.x + 80.0 * sc))) { continue; }
     // recheio: troca a cada 8 batidas
     let mode = u32(hash(vec2f(mt.w, floor(u.bc / 8.0))) * 3.0 + drop_k() * 1.5) % 3u;
     if (ins > 0.5) {
@@ -175,9 +253,13 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
       } else if (mode == 2u) {
         // fluido colorido só no corpo
         let w = q * 6.0 + vec2f(noise(q * 5.0 + u.t * 0.4), noise(q * 5.0 - u.t * 0.3)) * 2.5;
-        let h = fract(noise(w) * 1.5 + u.t * 0.08 + u.hue);
-        let fl = hue(vec3f(1.0, 0.25, 0.2), h) * 1.2;
+        let nn = noise(w) * 3.0 + noise(w * 2.3 + 7.0) * 0.8 + u.t * 0.15 + u.hue;
+        // arco-íris líquido com contorno fino escuro (como no vídeo)
+        let band = fract(nn * 1.5);
+        let edge = smoothstep(0.0, 0.05, band) * smoothstep(1.0, 0.95, band);
+        let fl = min(hue(vec3f(1.0, 0.15, 0.25), fract(nn * 0.35)) * 1.5 + vec3f(0.1), vec3f(1.0)) * (0.15 + 0.85 * edge);
         // com esqueleto, o fluido segue o corpo (tronco e braços); sem, a mancha
+        let bm = body_mask(qp);
         let shape = select(body, max(bm, body * 0.25), bm >= 0.0);
         let k = al * shape * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
         col = mix(col, fl, k);
@@ -192,18 +274,34 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     over_a = max(over_a, line);
     // rótulo acima
     let org = vec2f(lo.x, u.res.y - lo.y + sc * 2.0);
-    var t = label(org, sc, u32(mt.y));
-    if (real > 0.5) {
+    var t = 0.0;
+    let near_lbl = FC.y >= org.y && FC.y < org.y + 5.0 * sc && FC.x >= org.x && FC.x < org.x + 80.0 * sc;
+    if (near_lbl) {
+      t = label(org, sc, u32(mt.y));
+    }
+    if (near_lbl && real > 0.5) {
       let no = org + vec2f(f32(lbl_len(u32(mt.y)) + 1u) * 4.0 * sc, 0.0);
       t = max(t, chr(no, sc, 0u));
       t = max(t, chr(no + vec2f(4.0 * sc, 0.0), sc, 11u));
       t = max(t, num2(no + vec2f(8.0 * sc, 0.0), sc, mt.x * 100.0));
     }
-    if (mt.y > 0.5 && fract(u.t * 0.25 + mt.w * 0.37) < 0.5) {
+    let iorg = vec2f(hi.x - 46.0 * sc, u.res.y - lo.y - 7.0 * sc);
+    if (mt.y > 0.5 && fract(u.t * 0.25 + mt.w * 0.37) < 0.5 && FC.y >= iorg.y && FC.y < iorg.y + 4.0 * sc && FC.x >= iorg.x) {
       t = max(t, label(vec2f(hi.x - 46.0 * sc, u.res.y - lo.y - 7.0 * sc), sc * 0.8, 2u));
     }
     over = mix(over, bc, t * al);
     over_a = max(over_a, t * al);
+  }
+  if (cst > 0.01 && u.vis[63].w > 0.5) {
+    let qp0 = vec2f(uv.x, 1.0 - uv.y) * u.res;
+    let cell = u.res.y / 64.0;
+    let k = constel(qp0, cell, u.vis[63].x, 0.7 + tension() * 0.25 + drop_k() * 0.3, 2.1 + tension() * 0.6);
+    // rede sempre lilás (como a referência), mesmo se o corpo trocar de cor
+    let lc = mix(u.cm.rgb, vec3f(0.62, 0.45, 1.0), 0.45) * 1.1;
+    col = mix(col, lc * 1.15, clamp(k.x * cst, 0.0, 1.0));
+    // pontos com brilho
+    col = mix(col, vec3f(1.0, 0.97, 1.0), clamp(k.y * cst * (0.8 + u.beat * 0.4), 0.0, 1.0));
+    col += u.cm.rgb * k.y * 0.3 * cst;
   }
   // isolar: fora das caixas some
   col *= mix(1.0, inside_any, isolate);
@@ -213,6 +311,11 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   for (var c = 0; c < 3; c++) {
     if (c >= nb) { break; }
     let base = 17 + c * 12;
+    let bb = u.vis[53 + c];
+    let b0 = tex2scr(bb.xy) * u.res;
+    let b1 = tex2scr(bb.zw) * u.res;
+    let mg = u.res.y * 0.03;
+    if (qp.x < min(b0.x, b1.x) - mg || qp.x > max(b0.x, b1.x) + mg || qp.y < min(b0.y, b1.y) - mg || qp.y > max(b0.y, b1.y) + mg) { continue; }
     var sk = 0.0;
     var dots = 0.0;
     var hands = 0.0;

@@ -290,11 +290,15 @@ pub struct SpectralConfig {
     /// Apagar o que está fora das caixas: 0 nunca, 1 sempre; "auto" usa os momentos.
     pub isolar: f32,
     pub isolar_auto: bool,
+    /// Constelação: pontos ligados por linhas dentro dos corpos (0 desliga).
+    pub constelacao: f32,
+    /// Quanto do corpo cheio fica com a constelação ligada (0 só a rede).
+    pub corpo: f32,
 }
 
 impl Default for SpectralConfig {
     fn default() -> Self {
-        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true }
+        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.5, corpo: 0.55 }
     }
 }
 

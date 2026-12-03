@@ -42,7 +42,7 @@ pub struct ThemeUniforms {
     /// 0 ornamento / 1 detecção real, livre); `vis[1..9]` caixas (x0, y0, x1,
     /// y1 em 0..1, y para baixo); `vis[9..17]` (confiança, papel 0 dancer / 1
     /// DJ, alfa, id); `vis[17..53]` 3 corpos × 12 pontos (x, y, confiança, 0).
-    pub vis: [[f32; 4]; 64],
+    pub vis: [[f32; 4]; 128],
 }
 
 impl Default for ThemeUniforms {
@@ -133,5 +133,5 @@ pub struct TrUniforms {
 }
 
 const _: () = assert!(std::mem::size_of::<TrUniforms>() == 80);
-const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 192 + 1024);
+const _: () = assert!(std::mem::size_of::<ThemeUniforms>() == 192 + 2048);
 const _: () = assert!(std::mem::size_of::<OutUniforms>() == 144);

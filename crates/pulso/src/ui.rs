@@ -769,17 +769,18 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("estilo").small().color(DIM));
-            for (k, n) in [("ghost", "Ghost"), ("vigilancia", "Vigilância"), ("esqueleto", "Esqueleto"), ("blackout", "Blackout"), ("cromatico", "Corpo cromático")] {
+            for (k, n) in [("ghost", "Ghost"), ("vigilancia", "Vigilância"), ("esqueleto", "Esqueleto"), ("blackout", "Blackout"), ("cromatico", "Corpo cromático"), ("constelacao", "Constelação")] {
                 if ui.selectable_label(u.p.spectral.preset == k, n).clicked() {
                     u.p.spectral.preset = k.into();
                     let s = &mut u.p.spectral;
                     // estilos prontos = combinações das camadas
-                    (s.caixas, s.esqueleto, s.densidade, s.isolar, s.isolar_auto) = match k {
-                        "ghost" => (false, false, 0.0, 0.0, false),
-                        "esqueleto" => (false, true, 0.3, 0.0, false),
-                        "blackout" => (true, true, 0.5, 1.0, false),
-                        "cromatico" => (true, false, 0.8, 0.0, true),
-                        _ => (true, true, 0.6, 0.0, true),
+                    (s.caixas, s.esqueleto, s.densidade, s.isolar, s.isolar_auto, s.constelacao, s.corpo) = match k {
+                        "ghost" => (false, false, 0.0, 0.0, false, 0.3, 0.8),
+                        "esqueleto" => (false, true, 0.3, 0.0, false, 0.0, 1.0),
+                        "blackout" => (true, true, 0.5, 1.0, false, 0.4, 0.6),
+                        "cromatico" => (true, false, 0.8, 0.0, true, 0.2, 0.9),
+                        "constelacao" => (false, false, 0.2, 0.0, false, 1.0, 0.12),
+                        _ => (true, true, 0.6, 0.0, true, 0.5, 0.55),
                     };
                     if let Some(tp) = u.p.store.get_mut("spectral") {
                         tp.solar = if k == "cromatico" { 0.9 } else if k == "ghost" { 0.0 } else { 0.35 };
@@ -796,6 +797,12 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("quantidade de caixas").small().color(DIM));
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.densidade, 0.0..=1.0).show_value(false)).changed();
+            ui.label(RichText::new("constelação").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.constelacao, 0.0..=1.0).show_value(false)).on_hover_text("Pontos ligados por linhas dentro dos corpos.").changed();
+            ui.label(RichText::new("corpo cheio").small().color(DIM));
+            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.corpo, 0.0..=1.0).show_value(false)).on_hover_text("Com a constelação: 0 = só a rede, 1 = corpo lilás inteiro.").changed();
+        });
+        ui.horizontal(|ui| {
             ui.label(RichText::new("apagar fora").small().color(DIM));
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.isolar, 0.0..=1.0).show_value(false)).changed();
         });
