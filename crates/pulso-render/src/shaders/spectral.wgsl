@@ -353,7 +353,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   // fantasma solto: em alguns trechos (4 batidas) o corpo colorido escapa
   // da caixa e desliza para o lado, com um rastro mais fraco
   let gseed = floor(u.bc / 4.0);
-  let gfree = hash(vec2f(gseed, 2.2)) < 0.35 + drop_k() * 0.4 && u.vis[0].y > 0.5;
+  let gfree = hash(vec2f(gseed, 2.2)) < 0.15 + drop_k() * 0.25 && u.vis[0].y > 0.5;
   if (gfree) {
     let dir = select(-1.0, 1.0, hash(vec2f(gseed, 4.4)) > 0.5);
     let ph = fract(u.t * 0.25 + hash(vec2f(gseed, 6.6)));
