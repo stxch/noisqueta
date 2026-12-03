@@ -769,7 +769,7 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("estilo").small().color(DIM));
-            for (k, n) in [("ghost", "Ghost"), ("vigilancia", "Vigilância"), ("esqueleto", "Esqueleto"), ("blackout", "Blackout"), ("cromatico", "Corpo cromático"), ("constelacao", "Constelação")] {
+            for (k, n) in [("ghost", "Ghost"), ("vigilancia", "Vigilância"), ("esqueleto", "Esqueleto"), ("cromatico", "Corpo cromático"), ("constelacao", "Constelação")] {
                 if ui.selectable_label(u.p.spectral.preset == k, n).clicked() {
                     u.p.spectral.preset = k.into();
                     let s = &mut u.p.spectral;
@@ -777,7 +777,6 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     (s.caixas, s.esqueleto, s.densidade, s.isolar, s.isolar_auto, s.constelacao, s.corpo) = match k {
                         "ghost" => (false, false, 0.0, 0.0, false, 0.3, 0.8),
                         "esqueleto" => (false, true, 0.3, 0.0, false, 0.0, 1.0),
-                        "blackout" => (true, true, 0.5, 1.0, false, 0.4, 0.6),
                         "cromatico" => (true, false, 0.8, 0.0, true, 0.2, 0.9),
                         "constelacao" => (false, false, 0.2, 0.0, false, 1.0, 0.12),
                         _ => (true, true, 0.6, 0.0, true, 0.5, 0.55),
@@ -792,7 +791,7 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         ui.horizontal(|ui| {
             u.changed |= ui.checkbox(&mut u.p.spectral.caixas, "caixas").changed();
             u.changed |= ui.checkbox(&mut u.p.spectral.esqueleto, "esqueleto").changed();
-            u.changed |= ui.checkbox(&mut u.p.spectral.isolar_auto, "apagar fora das caixas nos momentos").on_hover_text("No drop e num trecho de 4 batidas a cada 16.").changed();
+            u.changed |= ui.checkbox(&mut u.p.spectral.inverter, "inverter luz").on_hover_text("O escuro vira corpo e a parede clara vira fundo preto.").changed();
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("quantidade de caixas").small().color(DIM));
@@ -803,8 +802,12 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
             u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.corpo, 0.0..=1.0).show_value(false)).on_hover_text("Com a constelação: 0 = só a rede, 1 = corpo lilás inteiro.").changed();
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("apagar fora").small().color(DIM));
-            u.changed |= ui.add(egui::Slider::new(&mut u.p.spectral.isolar, 0.0..=1.0).show_value(false)).changed();
+            let mut ch = false;
+            for (hex, name) in [(&mut u.p.cur.c_b, "fundo"), (&mut u.p.cur.c_m, "corpo / rede"), (&mut u.p.cur.c_h, "detalhe / pontos")] {
+                ui.label(RichText::new(name).small().color(DIM));
+                color_edit(ui, hex, &mut ch);
+            }
+            u.changed |= ch;
         });
     });
     section(ui, "Logo na tela", true, |ui| {

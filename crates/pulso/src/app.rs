@@ -588,6 +588,7 @@ impl App {
         let mut v = self.vision.pack(self.vision_real, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count);
         v[63][1] = sp.constelacao;
         v[63][2] = sp.corpo;
+        v[56][0] = if sp.inverter { 1.0 } else { 0.0 };
         v
     }
 

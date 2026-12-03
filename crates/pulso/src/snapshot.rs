@@ -269,6 +269,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let env = |k: &str, d: f32| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
             tu.vis[63][1] = env("NOISQUETA_CONSTEL", sp.constelacao);
             tu.vis[63][2] = env("NOISQUETA_CORPO", sp.corpo);
+            tu.vis[56][0] = env("NOISQUETA_INVERTER", if sp.inverter { 1.0 } else { 0.0 });
             if env("NOISQUETA_CAIXAS", 1.0) < 0.5 {
                 tu.vis[0][0] = 0.0;
             }

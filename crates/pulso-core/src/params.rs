@@ -294,11 +294,15 @@ pub struct SpectralConfig {
     pub constelacao: f32,
     /// Quanto do corpo cheio fica com a constelação ligada (0 só a rede).
     pub corpo: f32,
+    /// Inverte a luz da câmera: o escuro vira corpo, a parede clara vira fundo preto.
+    #[serde(default = "yes")]
+    pub inverter: bool,
 }
+fn yes() -> bool { true }
 
 impl Default for SpectralConfig {
     fn default() -> Self {
-        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.5, corpo: 0.55 }
+        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.35, corpo: 0.55, inverter: true }
     }
 }
 

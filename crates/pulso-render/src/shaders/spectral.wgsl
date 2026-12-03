@@ -25,19 +25,20 @@ fn tex2scr(t: vec2f) -> vec2f {
 }
 
 // (corpo, detalhe) pelo limiar local
+fn ilum(c: vec3f) -> f32 { return mix(lum(c), 1.0 - lum(c), u.vis[56].x); }
 fn spec_mask(p: vec2f) -> vec2f {
-  let l = lum(src(p));
+  let l = ilum(src(p));
   let r = 0.035;
   var m = 0.0;
   for (var k = 0; k < 6; k++) {
     let a = f32(k) * 1.0472;
-    m += lum(src(p + vec2f(cos(a), sin(a)) * r));
+    m += ilum(src(p + vec2f(cos(a), sin(a)) * r));
   }
   m /= 6.0;
   let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
   var body = smoothstep(0.0, 0.035, l - m * 0.85 - th) * smoothstep(0.05, 0.12, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
-  let g = u.vis[63].x;
+  let g = mix(u.vis[63].x, 1.0 - u.vis[63].x, u.vis[56].x);
   body *= select(1.0, smoothstep(g * 1.1, g * 1.1 + 0.1, l), g > 0.2);
   let det = smoothstep(0.05, 0.16, l - m) * body;
   return vec2f(body, det);
@@ -152,6 +153,18 @@ fn mbit(t: vec2f) -> f32 {
   return f32((v >> (i % 24u)) & 1u);
 }
 
+// máscara suave (bilinear entre 4 bits), sem degraus
+fn msoft(t: vec2f) -> f32 {
+  let g = t * vec2f(96.0, 54.0) - 0.5;
+  let i = floor(g);
+  let f = fract(g);
+  let d = 1.0 / vec2f(96.0, 54.0);
+  let c = (i + 0.5) * d;
+  let a = mix(mbit(c), mbit(c + vec2f(d.x, 0.0)), f.x);
+  let b = mix(mbit(c + vec2f(0.0, d.y)), mbit(c + d), f.x);
+  return smoothstep(0.25, 0.75, mix(a, b, f.y));
+}
+
 // constelação: um ponto sorteado por célula, vivo só onde há corpo; linhas
 // entre pontos vivos próximos (rede de plexo). Devolve (linhas, pontos).
 fn constel(qp: vec2f, cell: f32, g: f32, dens: f32, reach: f32) -> vec2f {
@@ -199,15 +212,18 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   det = mix(det, body * (1.0 - det), inv);
   let px = 1.0 / u.res.y;
   let pulse = 1.0 + u.beat * u.zoom * 0.6;
-  let pal = hash(vec2f(floor(u.bc / 16.0), 5.0));
-  var bodyc = u.cm.rgb;
-  if (pal > 0.85) { bodyc = vec3f(0.92, 0.92, 0.95); } else if (pal > 0.7) { bodyc = vec3f(0.22, 0.22, 1.0); }
+  let bodyc = u.cm.rgb * 0.6;
+  let qs = vec2f(uv.x, 1.0 - uv.y);
+  // com máscara (esqueleto), o que não é corpo fica quase preto
+  let inb = select(1.0, mix(0.12, 1.0, msoft(scr2tex(qs))), u.vis[63].w > 0.5);
+  body *= inb;
+  det *= inb;
   // constelação ligada: o corpo cheio apaga para a rede aparecer
   let cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
   let fill = mix(1.0, u.vis[63].z, clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
   col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
-  col = mix(col, u.ch.rgb, det * u.mix * fill);
+  col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
 
@@ -228,8 +244,11 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     if (al <= 0.01) { continue; }
     let s0 = tex2scr(b.xy);
     let s1 = tex2scr(b.zw);
-    let lo = min(s0, s1) * u.res;
-    let hi = max(s0, s1) * u.res;
+    let lo0 = min(s0, s1) * u.res;
+    let hi0 = max(s0, s1) * u.res;
+    let cc = (lo0 + hi0) * 0.5;
+    let lo = cc + (lo0 - cc) * 0.7;
+    let hi = cc + (hi0 - cc) * 0.7;
     let c = (lo + hi) * 0.5;
     let hs = max((hi - lo) * 0.5, vec2f(1.0));
     let d = abs(qp - c) - hs;
@@ -239,7 +258,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
     // longe da borda e fora da caixa: nada a desenhar (o rótulo fica acima, até 9 escalas)
     if (sd > 12.0 && !(qp.y < lo.y && qp.y > lo.y - 10.0 * sc && qp.x > lo.x - 4.0 && qp.x < max(hi.x, lo.x + 80.0 * sc))) { continue; }
     // recheio: troca a cada 8 batidas
-    let mode = u32(hash(vec2f(mt.w, floor(u.bc / 8.0))) * 3.0 + drop_k() * 1.5) % 3u;
+    let mode = select(0u, 2u, hash(vec2f(mt.w, floor(u.bc / 8.0))) > 0.7 - drop_k() * 0.5);
     if (ins > 0.5) {
       if (mode == 1u) {
         // espelho cinza com trama
@@ -262,7 +281,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
         let bm = body_mask(qp);
         let shape = select(body, max(bm, body * 0.25), bm >= 0.0);
         let k = al * shape * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
-        col = mix(col, fl, k);
+        col = mix(col, fl * 0.6, k * inb);
       }
     }
     // borda tremida
@@ -286,7 +305,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
       t = max(t, num2(no + vec2f(8.0 * sc, 0.0), sc, mt.x * 100.0));
     }
     let iorg = vec2f(hi.x - 46.0 * sc, u.res.y - lo.y - 7.0 * sc);
-    if (mt.y > 0.5 && fract(u.t * 0.25 + mt.w * 0.37) < 0.5 && FC.y >= iorg.y && FC.y < iorg.y + 4.0 * sc && FC.x >= iorg.x) {
+    if (false && fract(u.t * 0.25 + mt.w * 0.37) < 0.5 && FC.y >= iorg.y && FC.y < iorg.y + 4.0 * sc && FC.x >= iorg.x) {
       t = max(t, label(vec2f(hi.x - 46.0 * sc, u.res.y - lo.y - 7.0 * sc), sc * 0.8, 2u));
     }
     over = mix(over, bc, t * al);
@@ -294,17 +313,16 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   }
   if (cst > 0.01 && u.vis[63].w > 0.5) {
     let qp0 = vec2f(uv.x, 1.0 - uv.y) * u.res;
-    let cell = u.res.y / 64.0;
-    let k = constel(qp0, cell, u.vis[63].x, 0.7 + tension() * 0.25 + drop_k() * 0.3, 2.1 + tension() * 0.6);
-    // rede sempre lilás (como a referência), mesmo se o corpo trocar de cor
-    let lc = mix(u.cm.rgb, vec3f(0.62, 0.45, 1.0), 0.45) * 1.1;
+    let cell = u.res.y / 44.0;
+    let k = constel(qp0, cell, u.vis[63].x, 0.45 + tension() * 0.2 + drop_k() * 0.25, 1.45 + tension() * 0.3);
+    let lc = u.cm.rgb;
     col = mix(col, lc * 1.15, clamp(k.x * cst, 0.0, 1.0));
     // pontos com brilho
-    col = mix(col, vec3f(1.0, 0.97, 1.0), clamp(k.y * cst * (0.8 + u.beat * 0.4), 0.0, 1.0));
+    col = mix(col, mix(u.ch.rgb, vec3f(1.0), 0.5), clamp(k.y * cst * (0.8 + u.beat * 0.4), 0.0, 1.0));
     col += u.cm.rgb * k.y * 0.3 * cst;
   }
   // isolar: fora das caixas some
-  col *= mix(1.0, inside_any, isolate);
+  _ = isolate;
 
   // esqueletos
   let nb = i32(u.vis[0].y);
