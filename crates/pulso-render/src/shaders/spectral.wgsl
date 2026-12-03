@@ -26,7 +26,14 @@ fn tex2scr(t: vec2f) -> vec2f {
 
 // (corpo, detalhe) pelo limiar local
 fn ilum(c: vec3f) -> f32 { return mix(lum(c), 1.0 - lum(c), u.vis[56].x); }
-fn spec_mask(p: vec2f) -> vec2f {
+fn spec_mask(p0: vec2f) -> vec2f {
+  // contornos vivos: a imagem escorre devagar num fluxo de ruído e o grave
+  // empurra uma onda do centro para fora
+  let fq = p0 * 3.0;
+  let fl = vec2f(noise(fq + vec2f(u.t * 0.35, 0.0)), noise(fq + vec2f(7.3, -u.t * 0.3))) - 0.5;
+  let rr = length(p0);
+  let wave = sin(rr * 18.0 - u.t * 6.0) * u.b * 0.006;
+  let p = p0 + fl * (0.012 + u.b * 0.03 + drop_k() * 0.02) + p0 / max(rr, 1e-3) * wave;
   let l = ilum(src(p));
   let r = 0.035;
   var m = 0.0;
@@ -35,7 +42,7 @@ fn spec_mask(p: vec2f) -> vec2f {
     m += ilum(src(p + vec2f(cos(a), sin(a)) * r));
   }
   m /= 6.0;
-  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
+  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * 0.06 - u.beat * 0.03;
   // só contraste local: parede lisa (clara ou escura) fica preta, como no vídeo
   var body = smoothstep(0.0, 0.03, l - m - th * 0.5) * smoothstep(0.03, 0.08, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
@@ -219,7 +226,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   var cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
   let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
-  col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
+  col = mix(col, bodyc * (0.7 + 0.5 * u.b + 0.35 * u.beat + 0.25 * u.h * noise(p * 6.0 + u.t)) * fill, body);
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
