@@ -205,10 +205,10 @@ fn constel(qp: vec2f, cell: f32, g: f32, dens: f32, reach: f32) -> vec2f {
 
 fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let p = kal(rot(u.rot * 0.2) * p_in);
-  // algumas manchas vivas (~1/4, sorteadas a cada 2 batidas; 1 no drop): a
-  // própria forma pulsa — engorda no grave e no kick e se deforma um pouco
-  let pseed = floor(u.bc / select(2.0, 1.0, drop_k() > 0.25));
-  let reg = noise(p * 2.2 + vec2f(hash(vec2f(pseed, 1.3)), hash(vec2f(pseed, 7.9))) * 50.0);
+  // algumas manchas vivas (~1/4): a região viva flutua devagar pela cena
+  // (sem trocar de repente) e a própria forma pulsa no grave e no kick
+  let drift = vec2f(u.t * 0.21, -u.t * 0.16) * (1.0 + drop_k() * 1.5) + vec2f(sin(u.t * 0.13), cos(u.t * 0.11)) * 1.7;
+  let reg = noise(p * 2.2 + drift);
   let pick = smoothstep(0.58, 0.68, reg);
   let pw = clamp(u.b * 1.2 + u.beat * 0.8, 0.0, 1.5) * pick;
   let flw = vec2f(noise(p * 7.0 + vec2f(u.t * 1.5, 0.0)), noise(p * 7.0 + vec2f(9.1, -u.t * 1.3))) - 0.5;
