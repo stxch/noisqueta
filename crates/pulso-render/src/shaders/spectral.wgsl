@@ -26,8 +26,7 @@ fn tex2scr(t: vec2f) -> vec2f {
 
 // (corpo, detalhe) pelo limiar local
 fn ilum(c: vec3f) -> f32 { return mix(lum(c), 1.0 - lum(c), u.vis[56].x); }
-// (corpo, detalhe, borda). A imagem fica parada; só as bordas vivem.
-fn spec_mask(p: vec2f) -> vec3f {
+fn spec_mask(p: vec2f) -> vec2f {
   let l = ilum(src(p));
   let r = 0.035;
   var m = 0.0;
@@ -36,18 +35,14 @@ fn spec_mask(p: vec2f) -> vec3f {
     m += ilum(src(p + vec2f(cos(a), sin(a)) * r));
   }
   m /= 6.0;
-  // bordas vivas: o limiar ondula devagar no espaço (a linha "respira" no
-  // lugar) e o grave engrossa um pouco
-  let shim = (noise(p * 5.0 + vec2f(u.t * 0.4, -u.t * 0.3)) - 0.5) * 0.03;
-  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * 0.025 + shim;
+  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
   // só contraste local: parede lisa (clara ou escura) fica preta, como no vídeo
   var body = smoothstep(0.0, 0.03, l - m - th * 0.5) * smoothstep(0.03, 0.08, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
   let g = mix(u.vis[63].x, 1.0 - u.vis[63].x, u.vis[56].x);
   _ = g;
   let det = smoothstep(0.1, 0.25, l - m) * body;
-  let edge = (1.0 - smoothstep(0.0, 0.03, abs(l - m - th * 0.5 - 0.015))) * smoothstep(0.03, 0.08, l);
-  return vec3f(body, det, edge);
+  return vec2f(body, det);
 }
 
 // letras do rótulo: 0 DANCER, 1 DJ, 2 IDENTIFYING
@@ -224,10 +219,14 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   var cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
   let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
-  col = mix(col, bodyc * 0.85 * fill, body);
-  // só a borda acende com o som (onda que corre pela linha)
-  let run = 0.5 + 0.5 * sin(dot(p, vec2f(9.0, 6.0)) - u.t * 5.0);
-  col += mix(bodyc, vec3f(1.0), 0.35) * mk.z * (0.15 + u.b * 0.7 + u.beat * 0.5 + u.h * run * 0.4) * fill;
+  col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
+  // algumas manchas vivas: ~1/4 dos contornos, sorteados de novo a cada
+  // 2 batidas (1 no drop), acendem e tremem com o grave; o resto fica quieto
+  let pseed = floor(u.bc / select(2.0, 1.0, drop_k() > 0.25));
+  let reg = noise(p * 2.2 + vec2f(hash(vec2f(pseed, 1.3)), hash(vec2f(pseed, 7.9))) * 50.0);
+  let pick = smoothstep(0.6, 0.68, reg);
+  let wob = 0.75 + 0.25 * sin(u.t * 9.0 + reg * 30.0);
+  col = mix(col, mix(bodyc, vec3f(1.0), 0.45) * 1.3, body * pick * clamp(u.b * 1.1 + u.beat * 0.7, 0.0, 1.0) * wob * fill);
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
