@@ -809,6 +809,14 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 ui.label(RichText::new(name).small().color(DIM));
                 color_edit(ui, hex, &mut ch);
             }
+            // uma paleta global (aba Estilo) sobrescreve as cores do tema:
+            // escolher a cor aqui volta para "a de cada tema"
+            if ch && !u.p.style.palette.is_empty() {
+                u.p.style.palette.clear();
+            }
+            if !u.p.style.palette.is_empty() {
+                ui.label(RichText::new(format!("(paleta {} no Estilo manda nas cores)", u.p.style.palette)).small().color(DIM));
+            }
             u.changed |= ch;
         });
     });
