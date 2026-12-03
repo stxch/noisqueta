@@ -228,7 +228,7 @@ pub static THEMES: [ThemeDef; 17] = [
         genres: "techno, minimal, experimental, deeptech",
         extra: "Recheio colorido",
         desc: "A filmagem lida por uma máquina: fundo preto, corpos em lilás com miolo branco, caixas tremidas com rótulo (DJ, dancer) e esqueleto quando a detecção está ligada. Dentro das caixas o recheio troca a cada 8 batidas (contorno, espelho cinza, fluido colorido); o drop solta o fluido, o build-up acende mais caixas, o breakdown deixa só os contornos.",
-        d: || tp("#030208", "#7a74f0", "#f2f0ff", 0.7, 0.5, 0.5, 0.35, 0.3, 0.9, 0.15, 0.0, 0.04, 0.0, 0.0, 0.0),
+        d: || tp("#000000", "#2a2aff", "#8a8aff", 0.7, 0.5, 0.5, 0.35, 0.3, 0.9, 0.15, 0.0, 0.04, 0.0, 0.0, 0.0),
     },
 ];
 

@@ -298,11 +298,11 @@ pub struct SpectralConfig {
     #[serde(default = "yes")]
     pub inverter: bool,
 }
-fn yes() -> bool { true }
+fn yes() -> bool { false }
 
 impl Default for SpectralConfig {
     fn default() -> Self {
-        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.35, corpo: 0.55, inverter: true }
+        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true, constelacao: 0.35, corpo: 0.55, inverter: false }
     }
 }
 

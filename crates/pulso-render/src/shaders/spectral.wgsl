@@ -36,11 +36,12 @@ fn spec_mask(p: vec2f) -> vec2f {
   }
   m /= 6.0;
   let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
-  var body = smoothstep(0.0, 0.035, l - m * 0.85 - th) * smoothstep(0.05, 0.12, l);
+  // só contraste local: parede lisa (clara ou escura) fica preta, como no vídeo
+  var body = smoothstep(0.0, 0.03, l - m - th * 0.5) * smoothstep(0.03, 0.08, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
   let g = mix(u.vis[63].x, 1.0 - u.vis[63].x, u.vis[56].x);
-  body *= select(1.0, smoothstep(g * 1.1, g * 1.1 + 0.1, l), g > 0.2);
-  let det = smoothstep(0.05, 0.16, l - m) * body;
+  _ = g;
+  let det = smoothstep(0.1, 0.25, l - m) * body;
   return vec2f(body, det);
 }
 
@@ -212,15 +213,11 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   det = mix(det, body * (1.0 - det), inv);
   let px = 1.0 / u.res.y;
   let pulse = 1.0 + u.beat * u.zoom * 0.6;
-  let bodyc = u.cm.rgb * 0.6;
-  let qs = vec2f(uv.x, 1.0 - uv.y);
-  // com máscara (esqueleto), o que não é corpo fica quase preto
-  let inb = select(1.0, mix(0.12, 1.0, msoft(scr2tex(qs))), u.vis[63].w > 0.5);
-  body *= inb;
-  det *= inb;
+  let bodyc = u.cm.rgb;
+  let inb = 1.0;
   // constelação ligada: o corpo cheio apaga para a rede aparecer
   let cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
-  let fill = mix(1.0, u.vis[63].z, clamp(u.vis[63].y, 0.0, 1.0));
+  let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
   col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
