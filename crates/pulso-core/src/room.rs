@@ -28,6 +28,11 @@ pub struct Surface {
     /// topo para baixo. Vazia = só os 4 cantos (corner pin).
     pub mesh: Vec<[f32; 2]>,
     pub mesh_n: u8,
+    /// Canto 3D: posição 3D dos 4 cantos (mesma ordem de `quad`), em unidades
+    /// da sala com a quina em (0,0,0): x cresce para a parede direita, y para
+    /// baixo é negativo, z para dentro da sala. None = superfície comum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p3: Option<[[f32; 3]; 4]>,
 }
 
 impl Surface {
@@ -108,7 +113,7 @@ impl Surface {
 
 impl Default for Surface {
     fn default() -> Self {
-        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false, source: "final".into(), crop: [0.0, 0.0, 1.0, 1.0], color: [0.79, 0.64, 0.88], mesh: Vec::new(), mesh_n: 0 }
+        Self { name: "superfície".into(), quad: [[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7]], opacity: 1.0, mask: false, off: false, source: "final".into(), crop: [0.0, 0.0, 1.0, 1.0], color: [0.79, 0.64, 0.88], mesh: Vec::new(), mesh_n: 0, p3: None }
     }
 }
 
@@ -135,6 +140,9 @@ pub struct RoomConfig {
     pub cam_guard: bool,
     /// Brilho máximo da projeção (0..1).
     pub proj_max: f32,
+    /// Canto 3D: de onde se olha (ilusão de perspectiva), em unidades da sala
+    /// (paredes de 1×1, quina em 0,0,0). Padrão: na frente da quina, na altura do rosto.
+    pub eye: [f32; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -201,12 +209,49 @@ impl Default for RoomConfig {
             cam_regions: Vec::new(),
             cam_guard: true,
             proj_max: 1.0,
+            eye: [-1.4, -0.75, 1.4],
         }
     }
 }
 
 impl RoomConfig {
     /// Uma superfície nova no meio da tela, com nome único.
+    /// Canto 3D: cria teto, parede esquerda e parede direita de uma quina,
+    /// com os pontos de encontro já colados e a posição 3D de cada canto.
+    /// Arraste a quina e as pontas para encaixar no quarto.
+    pub fn add_corner(&mut self) {
+        // pontos na tela (0..1): quina Q, pontas L e R das emendas do teto,
+        // ponta F do teto, rodapé das paredes (Lb, Qb, Rb)
+        let (f, r, q, l) = ([0.14, 0.08], [0.90, 0.31], [0.64, 0.48], [0.15, 0.40]);
+        let (lb, qb, rb) = ([0.15, 0.92], [0.64, 0.92], [0.90, 0.92]);
+        // 3D: quina em (0,0,0); parede esquerda no plano z=0 (x de -1 a 0),
+        // parede direita no plano x=0 (z de 0 a 1), teto no plano y=0
+        let (q3, l3, r3, f3) = ([0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
+        let (lb3, qb3, rb3) = ([-1.0, -1.0, 0.0], [0.0, -1.0, 0.0], [0.0, -1.0, 1.0]);
+        let mk = |name: &str, quad: [[f32; 2]; 4], p3: [[f32; 3]; 4]| Surface { name: name.into(), quad, p3: Some(p3), source: "canto:visual".into(), ..Default::default() };
+        self.surfaces.push(mk("teto", [f, r, q, l], [f3, r3, q3, l3]));
+        self.surfaces.push(mk("parede esquerda", [l, q, qb, lb], [l3, q3, qb3, lb3]));
+        self.surfaces.push(mk("parede direita", [q, r, rb, qb], [q3, r3, rb3, qb3]));
+    }
+
+    /// Pontos colados ao ponto `k` da superfície `i`: os de outras superfícies
+    /// que estão no mesmo lugar (até `eps`). Arrastar um move todos juntos.
+    pub fn glued(&self, i: usize, k: usize, eps: f32) -> Vec<(usize, usize)> {
+        let Some(p) = self.surfaces.get(i).and_then(|s| s.points().get(k).copied()) else { return vec![] };
+        let mut out = Vec::new();
+        for (j, s) in self.surfaces.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            for (m, c) in s.points().iter().enumerate() {
+                if ((c[0] - p[0]).powi(2) + (c[1] - p[1]).powi(2)).sqrt() <= eps {
+                    out.push((j, m));
+                }
+            }
+        }
+        out
+    }
+
     pub fn add(&mut self, name: &str, mask: bool) -> usize {
         let n = self.surfaces.len();
         let off = 0.04 * (n % 5) as f32;
@@ -267,6 +312,22 @@ pub fn inside(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canto_3d_cria_tres_faces_coladas_na_quina() {
+        let mut r = RoomConfig::default();
+        r.add_corner();
+        assert_eq!(r.surfaces.len(), 3);
+        // a quina é o canto 2 do teto (sup-esq/sup-dir/inf-dir/inf-esq) e está colada às duas paredes
+        let g = r.glued(0, 2, 0.01);
+        assert_eq!(g.len(), 2, "{g:?}");
+        // cada face tem a quina em (0,0,0)
+        for s in &r.surfaces {
+            assert!(s.p3.unwrap().contains(&[0.0, 0.0, 0.0]));
+        }
+        let txt = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<RoomConfig>(&txt).unwrap(), r);
+    }
 
     #[test]
     fn malha_divide_em_celulas_continuas_e_move_pontos() {

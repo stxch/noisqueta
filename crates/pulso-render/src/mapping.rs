@@ -26,6 +26,9 @@ pub enum Source {
     Steps,
     /// Outro tema, desenhado à parte em baixa resolução (`compose` recebe a textura).
     Extra,
+    /// Canto 3D (precisa de `p3`): 0 visual dobrado na quina, 1 onda que sai da
+    /// quina, 2 grade 3D, 3 túnel, 4 ilusão (cubo flutuando, visto do olho).
+    Corner(u8),
 }
 
 /// Uma superfície pronta para a GPU.
@@ -41,6 +44,20 @@ pub struct SurfaceGpu {
     pub source: Source,
     /// Recorte da fonte (x, y, largura, altura em 0..1).
     pub crop: [f32; 4],
+    /// Canto 3D: posição 3D dos 4 cantos desta célula.
+    pub p3: Option<[[f32; 3]; 4]>,
+    /// Cor dos efeitos do canto.
+    pub tint: [f32; 3],
+}
+
+/// Estado musical e ponto de vista para os efeitos do canto 3D.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Room3d {
+    pub time: f32,
+    pub kick: f32,
+    pub snare: f32,
+    pub tension: f32,
+    pub eye: [f32; 3],
 }
 
 const STRIDE: u64 = 256;
@@ -50,10 +67,13 @@ struct S {
   c01: vec4f,       // canto 0 (xy), canto 1 (zw), em 0..1 da saída
   c23: vec4f,       // canto 2, canto 3
   h0: vec4f, h1: vec4f, h2: vec4f,   // homografia inversa (saída -> 0..1 da superfície)
-  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12, 5 escada de cinza)
+  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12, 5 escada de cinza, 6 canto 3D)
   ed: vec4f,        // edição, selecionada, tamanho da imagem NV12 (w, h)
   crop: vec4f,      // recorte da fonte: x, y, largura, altura
   col: vec4f,       // cor da fonte "cor"
+  p0: vec4f, p1: vec4f, p2: vec4f, p3: vec4f,  // canto 3D: posição 3D dos 4 cantos
+  fx: vec4f,        // tempo, kick, caixa, tensão
+  eye: vec4f,       // olho do espectador (ilusão), w = efeito do canto
 };
 @group(0) @binding(0) var<uniform> s: S;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -71,6 +91,100 @@ fn nv12(uv: vec2f) -> vec3f {
   let cr = textureLoad(src, c + vec2i(1, 0), 0).r - 0.5;
   let yl = (y - 0.0627) * 1.164;
   return clamp(vec3f(yl + 1.596 * cr, yl - 0.392 * cb - 0.813 * cr, yl + 2.017 * cb), vec3f(0.0), vec3f(1.0));
+}
+
+// ---------- canto 3D ----------
+fn pos3(uv: vec2f) -> vec3f {
+  return mix(mix(s.p0.xyz, s.p1.xyz, uv.x), mix(s.p3.xyz, s.p2.xyz, uv.x), uv.y);
+}
+
+// visual "dobrado" na quina: as três faces viram uma folha só, contínua nas emendas
+fn unfold(p: vec3f) -> vec2f {
+  let sx = p.x + p.z;
+  var t = -p.y;
+  if (abs(p.y) < 1e-4 && (p.x < -1e-4 || p.z > 1e-4)) { t = -min(-p.x, p.z); }
+  return vec2f(sx * 0.5 + 0.5, t * 0.5 + 0.5);
+}
+
+fn line(a: f32, w: f32) -> f32 {
+  let d = abs(fract(a) - 0.5);
+  return 1.0 - smoothstep(0.5 - w, 0.5, 1.0 - d);
+}
+
+fn rot_y(v: vec3f, a: f32) -> vec3f {
+  let c = cos(a); let sn = sin(a);
+  return vec3f(c * v.x + sn * v.z, v.y, -sn * v.x + c * v.z);
+}
+fn rot_x(v: vec3f, a: f32) -> vec3f {
+  let c = cos(a); let sn = sin(a);
+  return vec3f(v.x, c * v.y - sn * v.z, sn * v.y + c * v.z);
+}
+
+// ilusão: raio do olho até o ponto da parede; se acerta o cubo virtual
+// (flutuando dentro do canto, girando, pulsando no kick), pinta o cubo
+fn illusion(p: vec3f, bg: vec3f, tint: vec3f) -> vec3f {
+  let t = s.fx.x;
+  let e = s.eye.xyz;
+  let c = vec3f(-0.32, -0.42, 0.32);
+  let half = 0.16 * (1.0 + 0.18 * s.fx.y);
+  let a1 = t * 0.6;
+  let a2 = t * 0.37;
+  // raio no espaço do cubo
+  let ro = rot_x(rot_y(e - c, -a1), -a2);
+  let rd = normalize(rot_x(rot_y(p - e, -a1), -a2));
+  let inv = 1.0 / rd;
+  let t0 = (-vec3f(half) - ro) * inv;
+  let t1 = (vec3f(half) - ro) * inv;
+  let tn = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+  let tf = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+  // sombra do cubo nas paredes (projetada a partir da quina)
+  var col = bg;
+  if (tn < tf && tn > 0.0 && tn < length(p - e)) {
+    let h = ro + rd * tn;
+    let ah = abs(h) / half;
+    var n = vec3f(0.0);
+    if (ah.x > ah.y && ah.x > ah.z) { n = vec3f(sign(h.x), 0.0, 0.0); }
+    else if (ah.y > ah.z) { n = vec3f(0.0, sign(h.y), 0.0); }
+    else { n = vec3f(0.0, 0.0, sign(h.z)); }
+    let lit = 0.35 + 0.65 * max(dot(n, normalize(vec3f(0.4, 0.8, -0.3))), 0.0);
+    // arestas brilhando
+    let m = vec3f(1.0) - smoothstep(vec3f(0.86), vec3f(0.97), ah);
+    let edge = 1.0 - min(min(m.x + m.y, m.y + m.z), m.x + m.z);
+    col = tint * lit + vec3f(edge) * (0.6 + 0.6 * s.fx.y);
+  }
+  return col;
+}
+
+fn corner_fx(uv: vec2f, base: vec3f) -> vec3f {
+  let p = pos3(uv);
+  let t = s.fx.x;
+  let k = s.fx.y;
+  let tint = s.col.rgb;
+  let kind = s.eye.w;
+  if (kind < 0.5) {
+    return base;
+  } else if (kind < 1.5) {
+    // onda: anéis saindo da quina pelas três faces; o kick solta um anel forte
+    let d = length(p);
+    let rings = 0.5 + 0.5 * sin(d * 14.0 - t * 4.0);
+    let kick_ring = exp(-abs(d - (1.0 - k) * 1.6) * 10.0) * k;
+    return base * 0.35 + tint * (rings * 0.6 + kick_ring * 1.4);
+  } else if (kind < 2.5) {
+    // grade 3D correndo para a quina (profundidade)
+    let w = 0.03 + 0.03 * k;
+    let g = max(max(line(p.x * 6.0 + t * 0.6, w), line(p.y * 6.0 - t * 0.6, w)), line(p.z * 6.0 - t * 0.6, w));
+    return base * 0.25 + tint * g * (0.7 + 0.6 * k);
+  } else if (kind < 3.5) {
+    // túnel: quadros concêntricos em volta da quina, entrando no ritmo
+    let dd = max(max(-p.x, -p.y), p.z);
+    let r = fract(dd * 5.0 - t * 1.2 - k * 0.3);
+    let band = smoothstep(0.0, 0.08, r) * (1.0 - smoothstep(0.12, 0.2, r));
+    return base * 0.3 + tint * band * (0.8 + s.fx.w) + vec3f(k * 0.15 * band);
+  }
+  // ilusão de perspectiva: o fundo é a grade da sala bem fraca (dá profundidade)
+  let gw = 0.02;
+  let grid = max(max(line(p.x * 5.0, gw), line(p.y * 5.0, gw)), line(p.z * 5.0, gw));
+  return illusion(p, base * 0.25 + tint * grid * 0.25, tint);
 }
 
 @vertex
@@ -91,7 +205,11 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let suv = s.crop.xy + uv * s.crop.zw;
   var col: vec3f;
   let mode = s.misc.w;
-  if (mode > 4.5) {
+  if (mode > 5.5) {
+    // canto 3D: visual dobrado na quina + efeito
+    let base = textureSampleLevel(src, smp, unfold(pos3(uv)), 0.0).rgb;
+    col = corner_fx(uv, base);
+  } else if (mode > 4.5) {
     // escada de 8 cinzas, do preto ao branco, com o número de degraus visível
     col = vec3f(floor(suv.x * 8.0) / 7.0);
   } else if (mode > 3.5) {
@@ -179,7 +297,7 @@ impl Mapper {
         let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mapping"),
             entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(144) }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(240) }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
@@ -269,7 +387,7 @@ impl Mapper {
 
     /// Desenha as superfícies e escreve em `out` (a janela do projetor),
     /// passando pelo limitador de flash da projeção.
-    pub fn compose(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_format: wgpu::TextureFormat, size: (u32, u32), surfaces: &[SurfaceGpu], t: f32, safe: bool, extra: Option<&wgpu::TextureView>) {
+    pub fn compose(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_format: wgpu::TextureFormat, size: (u32, u32), surfaces: &[SurfaceGpu], t: f32, safe: bool, extra: Option<&wgpu::TextureView>, room: Room3d) {
         let dev = &r.device;
         if size != self.size || out_format != self.out_format {
             self.pre = Self::target(dev, size.0, size.1);
@@ -296,22 +414,29 @@ impl Mapper {
                 Source::Test => (3.0, None, [0.0; 2], [0.0; 3]),
                 Source::Steps => (5.0, None, [0.0; 2], [0.0; 3]),
                 Source::Extra => (0.0, None, [0.0; 2], [0.0; 3]),
+                Source::Corner(_) if s.p3.is_some() => (6.0, None, [0.0; 2], s.tint),
+                Source::Corner(_) => (0.0, None, [0.0; 2], [0.0; 3]),
             };
             kinds.push((mode, cam, wh));
             let h = square_to_quad_inv(s.quad);
             let q = s.quad;
             let cr = s.crop;
-            let data: [f32; 36] = [
+            let p3 = s.p3.unwrap_or([[0.0; 3]; 4]);
+            let kind = match s.source { Source::Corner(k) => k as f32, _ => 0.0 };
+            let data: [f32; 60] = [
                 q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1],
                 h[0][0], h[0][1], h[0][2], 0.0, h[1][0], h[1][1], h[1][2], 0.0, h[2][0], h[2][1], h[2][2], 0.0,
                 size.0 as f32, size.1 as f32, s.opacity.clamp(0.0, 1.0), mode,
                 if s.edit { 1.0 } else { 0.0 }, if s.selected { 1.0 } else { 0.0 }, wh[0], wh[1],
                 cr[0], cr[1], cr[2].max(0.01), cr[3].max(0.01),
                 color[0], color[1], color[2], 1.0,
+                p3[0][0], p3[0][1], p3[0][2], 0.0, p3[1][0], p3[1][1], p3[1][2], 0.0, p3[2][0], p3[2][1], p3[2][2], 0.0, p3[3][0], p3[3][1], p3[3][2], 0.0,
+                room.time, room.kick, room.snare, room.tension,
+                room.eye[0], room.eye[1], room.eye[2], kind,
             ];
             r.queue.write_buffer(&self.ubuf, i as u64 * STRIDE, bytemuck::cast_slice(&data));
         }
-        let ub = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.ubuf, offset: 0, size: wgpu::BufferSize::new(144) });
+        let ub = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.ubuf, offset: 0, size: wgpu::BufferSize::new(240) });
         let mk = |view: &wgpu::TextureView| {
             dev.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mapping"),

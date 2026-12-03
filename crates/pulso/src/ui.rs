@@ -398,6 +398,11 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                 let _ = i;
                 u.changed = true;
             }
+            if ui.button("+ canto 3D").on_hover_text("Teto + parede esquerda + parede direita de uma quina, já coladas. Arraste a quina e as pontas para encaixar: os pontos de encontro andam juntos. As três faces viram um espaço 3D só.").clicked() {
+                u.p.room.add_corner();
+                u.actions.push(Action::MapEdit(true));
+                u.changed = true;
+            }
             if ui.button("+ máscara").on_hover_text("Área preta por cima: o projetor não ilumina ali.").clicked() {
                 u.p.room.add("máscara", true);
                 u.actions.push(Action::MapEdit(true));
@@ -444,6 +449,11 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     "escada" => "escada de cinza".to_string(),
                     c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
                     c if c.starts_with("tema:") => format!("tema {}", pulso_core::ThemeId::from_key(&c["tema:".len()..]).map(|t| t.def().name).unwrap_or("?")),
+                    "canto:visual" => "canto: visual dobrado".to_string(),
+                    "canto:onda" => "canto: onda da quina".to_string(),
+                    "canto:grade" => "canto: grade 3D".to_string(),
+                    "canto:tunel" => "canto: túnel".to_string(),
+                    "canto:ilusao" => "canto: ilusão (cubo)".to_string(),
                     _ => "visual final".to_string(),
                 };
                 egui::ComboBox::from_id_salt(("fonte", i)).selected_text(label).width(150.0).show_ui(ui, |ui| {
@@ -453,6 +463,15 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                             u.changed = true;
                         }
                     };
+                    if s.p3.is_some() {
+                        ui.label(RichText::new("canto 3D (as três faces conversam)").small().color(DIM));
+                        pick(ui, "canto:visual".into(), "visual dobrado na quina (contínuo)");
+                        pick(ui, "canto:onda".into(), "onda saindo da quina (kick)");
+                        pick(ui, "canto:grade".into(), "grade 3D correndo para a quina");
+                        pick(ui, "canto:tunel".into(), "túnel em volta da quina");
+                        pick(ui, "canto:ilusao".into(), "ilusão: cubo flutuando (ver do ponto de vista)");
+                        ui.separator();
+                    }
                     pick(ui, "final".into(), "visual final (o mesmo da gravação)");
                     pick(ui, "tema".into(), "visual sem logo");
                     for n in &cam_names {
@@ -467,8 +486,8 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                         pick(ui, format!("tema:{}", t.key()), &format!("tema {}", t.def().name));
                     }
                 });
-                if s.source == "cor" {
-                    u.changed |= ui.color_edit_button_rgb(&mut s.color).changed();
+                if s.source == "cor" || s.source.starts_with("canto:") {
+                    u.changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("cor dos efeitos").changed();
                 }
                 // malha para superfície curva ou torta
                 let mt = if s.mesh_n >= 2 { format!("malha {}×{}", s.mesh_n, s.mesh_n) } else { "sem malha".to_string() };
@@ -492,6 +511,28 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         if let Some(i) = del {
             u.p.room.surfaces.remove(i);
             u.changed = true;
+        }
+        if u.p.room.surfaces.iter().any(|s| s.p3.is_some()) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("canto 3D, todas as faces:").small().color(DIM));
+                for (k, n) in [("canto:visual", "visual"), ("canto:onda", "onda"), ("canto:grade", "grade"), ("canto:tunel", "túnel"), ("canto:ilusao", "ilusão")] {
+                    if ui.small_button(n).clicked() {
+                        for s in u.p.room.surfaces.iter_mut().filter(|s| s.p3.is_some()) {
+                            s.source = k.into();
+                        }
+                        u.changed = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ponto de vista").small().color(DIM)).on_hover_text("De onde você olha a quina (a ilusão só fecha certinho desse ponto). Unidades: tamanho das paredes. Lado = para a esquerda/direita, altura = negativo é abaixo do teto, distância = quanto à frente da quina.");
+                ui.label(RichText::new("lado").small());
+                u.changed |= ui.add(egui::DragValue::new(&mut u.p.room.eye[0]).range(-4.0..=0.5).speed(0.02)).changed();
+                ui.label(RichText::new("altura").small());
+                u.changed |= ui.add(egui::DragValue::new(&mut u.p.room.eye[1]).range(-2.0..=0.0).speed(0.02)).changed();
+                ui.label(RichText::new("distância").small());
+                u.changed |= ui.add(egui::DragValue::new(&mut u.p.room.eye[2]).range(0.2..=4.0).speed(0.02)).changed();
+            });
         }
         // coreografia com a música
         ui.add_space(4.0);

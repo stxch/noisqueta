@@ -309,6 +309,8 @@ pub struct App {
     out_cursor: [f32; 2],
     /// Ponto selecionado da superfície (ajuste fino pelo teclado).
     map_point: Option<usize>,
+    /// Pontos colados ao ponto arrastado (canto 3D: a quina move as três faces).
+    map_glue: Vec<(usize, usize)>,
     /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
     extra: Option<(ThemeId, pulso_render::Renderer)>,
     extra_skip: bool,
@@ -464,6 +466,7 @@ impl App {
             map_drag: None,
             out_cursor: [0.5, 0.5],
             map_point: None,
+            map_glue: Vec::new(),
             extra: None,
             extra_skip: false,
             choreo: Default::default(),
@@ -1788,7 +1791,14 @@ impl App {
                         match self.map_point.filter(|&k| k < n) {
                             Some(k) => {
                                 let p = sf.points()[k];
-                                sf.set_point(k, [p[0] + d[0], p[1] + d[1]]);
+                                let np = [p[0] + d[0], p[1] + d[1]];
+                                // pontos colados (canto 3D) andam junto
+                                let glue = self.p.room.glued(i, k, 0.01);
+                                for (j, m) in glue.into_iter().chain(std::iter::once((i, k))) {
+                                    if let Some(o) = self.p.room.surfaces.get_mut(j) {
+                                        o.set_point(m, np);
+                                    }
+                                }
                             }
                             None => sf.shift(d),
                         }
@@ -2305,6 +2315,11 @@ impl App {
                             "teste" => Source::Test,
                             "escada" => Source::Steps,
                             c if c.starts_with("tema:") && self.extra.is_some() => Source::Extra,
+                            "canto:visual" => Source::Corner(0),
+                            "canto:onda" => Source::Corner(1),
+                            "canto:grade" => Source::Corner(2),
+                            "canto:tunel" => Source::Corner(3),
+                            "canto:ilusao" => Source::Corner(4),
                             c if c.starts_with("camera:") && cams_ok => {
                                 let name = &c["camera:".len()..];
                                 // a câmera já decodificada pelo app sobe para a placa uma vez por quadro novo
@@ -2329,12 +2344,29 @@ impl App {
                         let gain = if s.mask || self.map_edit { gain } else { gain * master };
                         // malha: cada célula é um corner pin com o seu pedaço da fonte
                         let (op, ed, sel) = (s.opacity * gain, self.map_edit, self.map_sel == Some(i));
-                        s.cells().into_iter().map(move |(quad, crop)| SurfaceGpu { quad, opacity: op, mask: s.mask, edit: ed, selected: sel, source: source.clone(), crop }).collect::<Vec<_>>()
+                        // canto 3D: posição 3D de cada célula (bilinear dentro da face)
+                        let (p3, cr0, tint) = (s.p3, s.crop, s.color);
+                        s.cells()
+                            .into_iter()
+                            .map(move |(quad, crop)| {
+                                let cell_p3 = p3.map(|p| {
+                                    let at = |u: f32, v: f32| {
+                                        let l = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+                                        l(l(p[0], p[1], u), l(p[3], p[2], u), v)
+                                    };
+                                    let (u0, v0) = ((crop[0] - cr0[0]) / cr0[2].max(1e-4), (crop[1] - cr0[1]) / cr0[3].max(1e-4));
+                                    let (u1, v1) = (u0 + crop[2] / cr0[2].max(1e-4), v0 + crop[3] / cr0[3].max(1e-4));
+                                    [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)]
+                                });
+                                SurfaceGpu { quad, opacity: op, mask: s.mask, edit: ed, selected: sel, source: source.clone(), crop, p3: cell_p3, tint }
+                            })
+                            .collect::<Vec<_>>()
                     })
                     .collect();
                 mapper.keep_cameras(&used);
                 let extra_view = self.extra.as_ref().map(|e| e.1.final_view());
-                mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode, extra_view);
+                let room3d = pulso_render::mapping::Room3d { time: self.vis.t, kick: self.sig.beat.min(1.0), snare: self.sig.sn.min(1.0), tension: self.sig.tension, eye: self.p.room.eye };
+                mapper.compose(&g.renderer, &mut enc, &view, g.out.config.format, size, &surf, self.t0.elapsed().as_secs_f32(), self.p.safety.safe_mode, extra_view, room3d);
                 g.renderer.gpu_mark(&mut enc, "mapping");
             } else {
                 g.renderer.blit(&mut enc, &view, g.out.config.format);
@@ -2776,6 +2808,13 @@ impl ApplicationHandler for App {
                             None => sf.shift([p[0] - last[0], p[1] - last[1]]),
                         }
                     }
+                    if corner.is_some() {
+                        for &(j, m) in &self.map_glue {
+                            if let Some(o) = self.p.room.surfaces.get_mut(j) {
+                                o.set_point(m, p);
+                            }
+                        }
+                    }
                     self.map_drag = Some((i, corner, p));
                 }
             }
@@ -2785,6 +2824,7 @@ impl ApplicationHandler for App {
                     if let Some((i, k)) = self.p.room.pick_corner(p, 0.035) {
                         self.map_sel = Some(i);
                         self.map_point = Some(k);
+                        self.map_glue = self.p.room.glued(i, k, 0.01);
                         self.map_drag = Some((i, Some(k), p));
                     } else if let Some(i) = self.p.room.pick_surface(p) {
                         self.map_sel = Some(i);

@@ -304,7 +304,7 @@ pub fn mapping_png(args: &[String]) -> Result<()> {
     use pulso_render::mapping::{Mapper, SurfaceGpu};
     let mut m = Mapper::new(&r, w, h, pulso_render::FORMAT);
     use pulso_render::mapping::Source;
-    let s = |quad, mask, edit, selected| SurfaceGpu { quad, opacity: 1.0, mask, edit, selected, source: Source::Final, crop: [0.0, 0.0, 1.0, 1.0] };
+    let s = |quad, mask, edit, selected| SurfaceGpu { quad, opacity: 1.0, mask, edit, selected, source: Source::Final, crop: [0.0, 0.0, 1.0, 1.0], p3: None, tint: [0.79, 0.64, 0.88] };
     for (edit, suf) in [(false, "show"), (true, "edit")] {
         // 1: final inteiro · 2: tema puro, só a metade de cima · 3: câmera NV12 · 4: cor · 5: grade · máscara
         let cam_name = "teste".to_string();
@@ -335,10 +335,30 @@ pub fn mapping_png(args: &[String]) -> Result<()> {
             surf.push(SurfaceGpu { quad, crop, ..base.clone() });
         }
         let mut enc = r.device().create_command_encoder(&Default::default());
-        m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false, None);
+        m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &surf, 0.0, false, None, Default::default());
         r.queue().submit([enc.finish()]);
         let px = r.read_texture(&tex)?;
         let path = format!("{out}-{suf}.png");
+        if !edit {
+            // canto 3D no layout do quarto do Enzo: um PNG por modo
+            let mut room = pulso_core::room::RoomConfig::default();
+            room.add_corner();
+            for (k, nome) in ["visual", "onda", "grade", "tunel", "ilusao"].iter().enumerate() {
+                let cs: Vec<SurfaceGpu> = room
+                    .surfaces
+                    .iter()
+                    .map(|sf| SurfaceGpu { quad: sf.quad, opacity: 1.0, mask: false, edit: false, selected: false, source: Source::Corner(k as u8), crop: sf.crop, p3: sf.p3, tint: [0.79, 0.64, 0.88] })
+                    .collect();
+                let mut enc = r.device().create_command_encoder(&Default::default());
+                let r3 = pulso_render::mapping::Room3d { time: 2.0, kick: 0.6, snare: 0.0, tension: 0.3, eye: room.eye };
+                m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &cs, 0.0, false, None, r3);
+                r.queue().submit([enc.finish()]);
+                let px = r.read_texture(&tex)?;
+                let p = format!("{out}-canto-{nome}.png");
+                image::RgbaImage::from_raw(w, h, px).ok_or_else(|| anyhow!("quadro"))?.save(&p)?;
+                println!("salvo: {p}");
+            }
+        }
         image::RgbaImage::from_raw(w, h, px).ok_or_else(|| anyhow!("quadro"))?.save(&path)?;
         println!("salvo: {path}");
     }
