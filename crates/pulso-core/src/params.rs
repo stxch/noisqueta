@@ -227,6 +227,8 @@ pub struct Params {
     pub overlay: OverlayConfig,
     /// Brilho, contraste e reação à luz do ambiente.
     pub look: LookConfig,
+    /// Tema Spectral (visão computacional).
+    pub spectral: SpectralConfig,
     /// Perfil de desempenho: "economy", "balanced", "performance" ou "" (manual).
     pub perf: String,
     /// Resolução pedida às webcams (altura: 360, 540 ou 720) e fps.
@@ -270,6 +272,29 @@ impl Params {
             self.cam_h = pp.cam.0;
             self.cam_fps = pp.cam.1;
         }
+    }
+}
+
+/// Tema Spectral. Nada disto roda com outro tema no ar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpectralConfig {
+    /// "auto", "contorno" (sem IA), "caixas" (IA: pessoas), "pose" (IA: pessoas + esqueleto).
+    pub nivel: String,
+    /// Estilo pronto: "ghost", "vigilancia", "esqueleto", "blackout", "cromatico".
+    pub preset: String,
+    pub caixas: bool,
+    pub esqueleto: bool,
+    /// Quantas caixas aparecem (0..1); o build-up aumenta, o drop acende todas.
+    pub densidade: f32,
+    /// Apagar o que está fora das caixas: 0 nunca, 1 sempre; "auto" usa os momentos.
+    pub isolar: f32,
+    pub isolar_auto: bool,
+}
+
+impl Default for SpectralConfig {
+    fn default() -> Self {
+        Self { nivel: "auto".into(), preset: "vigilancia".into(), caixas: true, esqueleto: true, densidade: 0.6, isolar: 0.0, isolar_auto: true }
     }
 }
 
@@ -523,6 +548,7 @@ impl Default for Params {
             auto_update: true,
             overlay: Default::default(),
             look: Default::default(),
+            spectral: Default::default(),
             perf: String::new(),
             cam_h: 720,
             cam_fps: 30,

@@ -318,6 +318,10 @@ pub struct App {
     /// Captura de tela (fonte "tela", experimental): só existe com alguma superfície usando.
     screencap: Option<crate::screencap::ScreenCap>,
     screen_seq: u64,
+    /// Tema Spectral: rastreador e detecções (só com o tema no ar).
+    vision: crate::vision::Vision,
+    vision_dets: Vec<crate::vision::Det>,
+    vision_frame: u64,
     /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
     extra: Option<(ThemeId, pulso_render::Renderer)>,
     extra_skip: bool,
@@ -479,6 +483,9 @@ impl App {
             wave_n: 0,
             screencap: None,
             screen_seq: 0,
+            vision: Default::default(),
+            vision_dets: Vec::new(),
+            vision_frame: u64::MAX,
             extra: None,
             extra_skip: false,
             choreo: Default::default(),
@@ -489,6 +496,29 @@ impl App {
             room_luma: None,
             expo: 1.0,
         }
+    }
+
+    /// Caixas e esqueletos do tema Spectral para este quadro.
+    fn spectral_vis(&mut self, vs: &pulso_core::Signals) -> [[f32; 4]; 64] {
+        let sp = self.p.spectral.clone();
+        // quadro novo da câmera no ar → manchas claras (sem IA)
+        let mut fresh = false;
+        if let Some(cam) = self.rig.cams.get(self.director.cur).filter(|c| c.alive()) {
+            if cam.frames != self.vision_frame {
+                self.vision_frame = cam.frames;
+                self.vision.ornament(&cam.buf, cam.w, cam.h, cam.nv12, &mut self.vision_dets);
+                fresh = true;
+            }
+        }
+        self.vision.update(&self.vision_dets, fresh, self.frame_dt, 0.8);
+        let drop = self.drop_at.map(|t| t.elapsed().as_secs_f32() < 4.0).unwrap_or(false);
+        let mut density = (sp.densidade + vs.tension * 0.4).min(1.0);
+        if drop {
+            density = 1.0;
+        }
+        // isolar automático: um trecho de 4 batidas a cada 16, e no drop
+        let isolate = if sp.isolar_auto { if drop || vs.beat_count % 16 >= 12 { 1.0 } else { sp.isolar } } else { sp.isolar };
+        self.vision.pack(false, density, sp.caixas, sp.esqueleto, isolate, vs.beat_count)
     }
 
     fn flash_msg(&mut self, m: impl Into<String>) {
@@ -2188,6 +2218,12 @@ impl App {
             self.expo += (want - self.expo) * 0.05;
             let motion = if self.guard.level >= 2 { 0.0 } else { self.p.cams.motion };
             tu.lens = [k, a, motion, self.expo];
+        }
+        if theme == pulso_core::ThemeId::Spectral {
+            tu.vis = self.spectral_vis(&vs);
+        } else if !self.vision_dets.is_empty() {
+            self.vision.clear();
+            self.vision_dets.clear();
         }
         let frame = Frame { theme, tu, ou, tr, safety };
 

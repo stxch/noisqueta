@@ -15,6 +15,7 @@ mod dynres;
 mod guard;
 mod screencap;
 mod vis;
+mod vision;
 
 /// Optimus/PowerXpress: usar a GPU dedicada (exportados pelo build.rs).
 #[no_mangle]

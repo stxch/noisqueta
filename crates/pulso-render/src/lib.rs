@@ -49,6 +49,7 @@ pub fn theme_source(t: ThemeId) -> Option<&'static str> {
         ThemeId::Subsolo => Some(include_str!("shaders/subsolo.wgsl")),
         ThemeId::Estilhaco => Some(include_str!("shaders/estilhaco.wgsl")),
         ThemeId::Sangria => Some(include_str!("shaders/sangria.wgsl")),
+        ThemeId::Spectral => Some(include_str!("shaders/spectral.wgsl")),
     }
 }
 

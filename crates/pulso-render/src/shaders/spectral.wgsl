@@ -1,0 +1,212 @@
+// Spectral (família Câmera): a filmagem "lida por uma máquina". Fundo preto,
+// corpos em lilás por limiar local (o claro em relação à vizinhança), miolo
+// branco nos detalhes, caixas tremidas com rótulo e esqueleto quando há
+// detecção (u.vis, preenchido pelo app). Dentro das caixas o recheio muda:
+// contorno, espelho cinza ou fluido colorido (mais no drop). Extra: recheio.
+//
+// u.vis[0] = (caixas, corpos, 1 = detecção real, isolar fora das caixas)
+// u.vis[1+i] = caixa (x0, y0, x1, y1), y para baixo; u.vis[9+i] = (conf, papel, alfa, id)
+// u.vis[17 + c*12 + k] = ponto k do corpo c (x, y, conf, 0)
+
+fn proc_(p: vec2f) -> vec3f { return cam_proc(p); }
+
+// uv (y para cima) -> p do tema
+fn uv_p(uv: vec2f) -> vec2f { return vec2f((uv.x - 0.5) * u.res.x / u.res.y, uv.y - 0.5); }
+
+// coordenada do quadro da câmera (0..1, y para baixo) -> tela (0..1, y para baixo),
+// com o mesmo enquadramento e espelho de src()
+fn tex2scr(t: vec2f) -> vec2f {
+  var c = vec2f(t.x - 0.5, 0.5 - t.y);
+  if (u.mir > 0.5) { c.x = -c.x; }
+  let ra = u.res.x / u.res.y;
+  let ta = u.texres.x / max(u.texres.y, 1.0);
+  let p = select(vec2f(c.x * ta, c.y), vec2f(c.x * ra, c.y * ra / ta), ra > ta);
+  return vec2f(p.x / ra + 0.5, 0.5 - p.y);
+}
+
+// (corpo, detalhe) pelo limiar local
+fn spec_mask(p: vec2f) -> vec2f {
+  let l = lum(src(p));
+  let r = 0.035;
+  var m = 0.0;
+  for (var k = 0; k < 6; k++) {
+    let a = f32(k) * 1.0472;
+    m += lum(src(p + vec2f(cos(a), sin(a)) * r));
+  }
+  m /= 6.0;
+  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
+  var body = smoothstep(0.0, 0.035, l - m * 0.85 - th) * smoothstep(0.05, 0.12, l);
+  // cena clara (parede branca): só o que passa da luz média do quadro
+  let g = u.vis[63].x;
+  body *= select(1.0, smoothstep(g * 1.1, g * 1.1 + 0.1, l), g > 0.2);
+  let det = smoothstep(0.05, 0.16, l - m) * body;
+  return vec2f(body, det);
+}
+
+// letras do rótulo: 0 DANCER, 1 DJ, 2 IDENTIFYING
+fn lbl_len(k: u32) -> u32 { return select(select(11u, 2u, k == 1u), 6u, k == 0u); }
+fn lbl_ch(k: u32, i: u32) -> u32 {
+  if (k == 0u) {
+    switch i { case 0u: { return 24u; } case 1u: { return 17u; } case 2u: { return 25u; } case 3u: { return 14u; } case 4u: { return 13u; } default: { return 12u; } }
+  }
+  if (k == 1u) { return select(26u, 24u, i == 0u); }
+  switch i {
+    case 0u, 4u, 8u: { return 27u; }
+    case 1u: { return 24u; } case 2u: { return 13u; } case 3u, 9u: { return 25u; }
+    case 5u: { return 20u; } case 6u: { return 28u; } case 7u: { return 22u; }
+    default: { return 29u; }
+  }
+}
+fn label(org: vec2f, sc: f32, k: u32) -> f32 {
+  var a = 0.0;
+  for (var i = 0u; i < lbl_len(k); i++) { a = max(a, chr(org + vec2f(f32(i) * 4.0 * sc, 0.0), sc, lbl_ch(k, i))); }
+  return a;
+}
+
+fn box_col(id: f32) -> vec3f {
+  let k = u32(id) % 5u;
+  switch k {
+    case 0u: { return vec3f(0.55, 1.0, 0.45); }
+    case 1u: { return vec3f(1.0, 0.6, 0.25); }
+    case 2u: { return vec3f(0.95, 0.95, 0.95); }
+    case 3u: { return vec3f(1.0, 0.3, 0.3); }
+    default: { return vec3f(0.7, 0.55, 1.0); }
+  }
+}
+
+fn seg(q: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let ab = b - a;
+  let t = clamp(dot(q - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return length(q - a - ab * t);
+}
+
+fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
+  let p = kal(rot(u.rot * 0.2) * p_in);
+  let mk = spec_mask(p);
+  var body = mk.x;
+  var det = mk.y;
+  // caixa: contorno invertido por um instante
+  let inv = step(0.6, u.sn * u.glitch);
+  det = mix(det, body * (1.0 - det), inv);
+  let px = 1.0 / u.res.y;
+  let pulse = 1.0 + u.beat * u.zoom * 0.6;
+  var col = u.cb.rgb;
+  col = mix(col, u.cm.rgb * (0.85 + 0.3 * u.beat * u.zoom), body);
+  col = mix(col, u.ch.rgb, det * u.mix);
+  // grão escuro
+  col += sensor(2.0) * 0.03 * body;
+
+  let n = i32(u.vis[0].x);
+  let real = u.vis[0].z;
+  let isolate = u.vis[0].w;
+  let q = vec2f(uv.x, 1.0 - uv.y);
+  let qp = q * u.res;
+  var inside_any = 0.0;
+  var over = vec3f(0.0);
+  var over_a = 0.0;
+  let sc = max(2.0, floor(u.res.y / 200.0));
+  for (var i = 0; i < 8; i++) {
+    if (i >= n) { break; }
+    let b = u.vis[1 + i];
+    let mt = u.vis[9 + i];
+    let al = mt.z;
+    if (al <= 0.01) { continue; }
+    let s0 = tex2scr(b.xy);
+    let s1 = tex2scr(b.zw);
+    let lo = min(s0, s1) * u.res;
+    let hi = max(s0, s1) * u.res;
+    let c = (lo + hi) * 0.5;
+    let hs = max((hi - lo) * 0.5, vec2f(1.0));
+    let d = abs(qp - c) - hs;
+    let sd = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0);
+    let ins = step(sd, 0.0);
+    inside_any = max(inside_any, ins * al);
+    // recheio: troca a cada 8 batidas
+    let mode = u32(hash(vec2f(mt.w, floor(u.bc / 8.0))) * 3.0 + drop_k() * 1.5) % 3u;
+    if (ins > 0.5) {
+      if (mode == 1u) {
+        // espelho cinza com trama
+        var m = q;
+        let cx = (lo.x + hi.x) * 0.5 / u.res.x;
+        m.x = cx - abs(m.x - cx);
+        let mp = uv_p(vec2f(m.x, 1.0 - m.y));
+        let g = lum(src(kal(mp)));
+        let tr = 0.75 + 0.25 * step(0.5, fract(FC.x / 3.0)) * step(0.5, fract(FC.y / 3.0));
+        col = mix(col, vec3f(smoothstep(0.1, 0.8, g) * tr), al * 0.9);
+      } else if (mode == 2u) {
+        // fluido colorido só no corpo
+        let w = q * 6.0 + vec2f(noise(q * 5.0 + u.t * 0.4), noise(q * 5.0 - u.t * 0.3)) * 2.5;
+        let h = fract(noise(w) * 1.5 + u.t * 0.08 + u.hue);
+        let fl = hue(vec3f(1.0, 0.25, 0.2), h) * 1.2;
+        let k = al * body * clamp(u.solar * (0.6 + drop_k() * 1.2) + u.b * 0.2, 0.0, 1.0);
+        col = mix(col, fl, k);
+      }
+    }
+    // borda tremida
+    let along = select(qp.x, qp.y, abs(d.x) > abs(d.y)) * px;
+    let wob = (noise(vec2f(along * 40.0, u.t * 4.0 + mt.w * 7.0)) - 0.5) * 6.0 * (0.4 + u.glitch + u.sn * 0.5);
+    let line = line1(abs(sd + wob), 1.2 * pulse) * al;
+    let bc = box_col(mt.w);
+    over = mix(over, bc, line);
+    over_a = max(over_a, line);
+    // rótulo acima
+    let org = vec2f(lo.x, u.res.y - lo.y + sc * 2.0);
+    var t = label(org, sc, u32(mt.y));
+    if (real > 0.5) {
+      let no = org + vec2f(f32(lbl_len(u32(mt.y)) + 1u) * 4.0 * sc, 0.0);
+      t = max(t, chr(no, sc, 0u));
+      t = max(t, chr(no + vec2f(4.0 * sc, 0.0), sc, 11u));
+      t = max(t, num2(no + vec2f(8.0 * sc, 0.0), sc, mt.x * 100.0));
+    }
+    if (mt.y > 0.5 && fract(u.t * 0.25 + mt.w * 0.37) < 0.5) {
+      t = max(t, label(vec2f(hi.x - 46.0 * sc, u.res.y - lo.y - 7.0 * sc), sc * 0.8, 2u));
+    }
+    over = mix(over, bc, t * al);
+    over_a = max(over_a, t * al);
+  }
+  // isolar: fora das caixas some
+  col *= mix(1.0, inside_any, isolate);
+
+  // esqueletos
+  let nb = i32(u.vis[0].y);
+  for (var c = 0; c < 3; c++) {
+    if (c >= nb) { break; }
+    let base = 17 + c * 12;
+    var sk = 0.0;
+    var dots = 0.0;
+    var hands = 0.0;
+    for (var e = 0; e < 11; e++) {
+      var a = 0; var bb = 1;
+      switch e {
+        case 0: { a = 0; bb = 1; } case 1: { a = 0; bb = 2; } case 2: { a = 2; bb = 4; }
+        case 3: { a = 1; bb = 3; } case 4: { a = 3; bb = 5; } case 5: { a = 0; bb = 6; }
+        case 6: { a = 1; bb = 7; } case 7: { a = 6; bb = 7; } case 8: { a = 6; bb = 8; }
+        case 9: { a = 7; bb = 9; } default: { a = 10; bb = 11; }
+      }
+      let pa = u.vis[base + a];
+      let pb = u.vis[base + bb];
+      if (pa.z < 0.3 || pb.z < 0.3) { continue; }
+      sk = max(sk, line1(seg(qp, tex2scr(pa.xy) * u.res, tex2scr(pb.xy) * u.res), 1.6 * pulse));
+    }
+    for (var k = 0; k < 12; k++) {
+      let pk = u.vis[base + k];
+      if (pk.z < 0.3) { continue; }
+      let dd = length(qp - tex2scr(pk.xy) * u.res);
+      let r = u.res.y * 0.008 * pulse;
+      if (k == 4 || k == 5) {
+        hands = max(hands, line1(abs(dd - r * 2.2), 1.5));
+      } else {
+        dots = max(dots, 1.0 - smoothstep(r * 0.7, r, dd));
+      }
+    }
+    over = mix(over, vec3f(0.95), sk);
+    over_a = max(over_a, sk);
+    over = mix(over, vec3f(0.2, 0.95, 1.0), dots);
+    over_a = max(over_a, dots);
+    over = mix(over, vec3f(1.0, 0.35, 0.6), hands);
+    over_a = max(over_a, hands);
+  }
+  col = mix(col, over, over_a);
+  col = mix(col, max(col, fbk(uv, 1.0, 0.0) * 0.6), u.trail);
+  return col;
+}

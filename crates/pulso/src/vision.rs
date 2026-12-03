@@ -1,0 +1,276 @@
+//! Tema Spectral: caixas e esqueletos sobre a câmera no ar.
+//!
+//! Duas origens de detecção, o mesmo rastreador:
+//! - **ornamento** (sem IA): manchas claras grandes do quadro (grade 40×22),
+//!   sem número de confiança — não finge ser detecção;
+//! - **IA** (`detect.rs`, opcional): caixas de pessoa e pontos do corpo reais.
+//!
+//! O rastreador associa por sobreposição (IoU), suaviza, apaga caixa perdida
+//! em ~0,4 s e entrega tudo empacotado para `ThemeUniforms::vis`.
+
+/// Pontos do corpo usados (subconjunto do COCO): ombro E/D, cotovelo E/D,
+/// punho E/D, quadril E/D, joelho E/D, nariz, pescoço (meio dos ombros).
+pub const KP: usize = 12;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Det {
+    /// x0, y0, x1, y1 no quadro da câmera (0..1, y para baixo).
+    pub b: [f32; 4],
+    pub conf: f32,
+    pub kp: Option<[[f32; 3]; KP]>,
+}
+
+#[derive(Clone, Debug)]
+struct Track {
+    id: u32,
+    b: [f32; 4],
+    conf: f32,
+    alpha: f32,
+    age: f32,
+    kp: Option<[[f32; 3]; KP]>,
+}
+
+#[derive(Default)]
+pub struct Vision {
+    /// Luz média do último quadro analisado (o shader apaga o que está abaixo).
+    pub mean: f32,
+    tracks: Vec<Track>,
+    next_id: u32,
+    grid: Vec<f32>,
+    seen: Vec<i32>,
+    stack: Vec<usize>,
+}
+
+fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let ix = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+    let iy = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let i = ix * iy;
+    let u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i;
+    if u > 0.0 { i / u } else { 0.0 }
+}
+
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+const GW: usize = 40;
+const GH: usize = 22;
+
+impl Vision {
+    /// Manchas claras grandes do quadro (sem IA). RGBA ou NV12.
+    pub fn ornament(&mut self, buf: &[u8], w: u32, h: u32, nv12: bool, out: &mut Vec<Det>) {
+        out.clear();
+        let (w, h) = (w as usize, h as usize);
+        if w < GW || h < GH || buf.len() < if nv12 { w * h } else { w * h * 4 } {
+            return;
+        }
+        let lum = |x: usize, y: usize| -> f32 {
+            if nv12 {
+                ((buf[y * w + x] as f32 - 16.0) / 219.0).clamp(0.0, 1.0)
+            } else {
+                let o = (y * w + x) * 4;
+                (0.299 * buf[o] as f32 + 0.587 * buf[o + 1] as f32 + 0.114 * buf[o + 2] as f32) / 255.0
+            }
+        };
+        self.grid.clear();
+        let mut mean = 0.0;
+        for gy in 0..GH {
+            for gx in 0..GW {
+                // 4 amostras por célula
+                let (cw, ch) = (w / GW, h / GH);
+                let (x0, y0) = (gx * cw, gy * ch);
+                let l = (lum(x0 + cw / 4, y0 + ch / 4) + lum(x0 + 3 * cw / 4, y0 + ch / 4) + lum(x0 + cw / 4, y0 + 3 * ch / 4) + lum(x0 + 3 * cw / 4, y0 + 3 * ch / 4)) * 0.25;
+                self.grid.push(l);
+                mean += l;
+            }
+        }
+        mean /= (GW * GH) as f32;
+        self.mean = mean;
+        let th = (mean * 1.6).max(0.14);
+        self.seen.clear();
+        self.seen.resize(GW * GH, -1);
+        let mut comp = 0;
+        for start in 0..GW * GH {
+            if self.seen[start] >= 0 || self.grid[start] < th {
+                continue;
+            }
+            let (mut x0, mut y0, mut x1, mut y1, mut area) = (GW, GH, 0, 0, 0);
+            self.stack.clear();
+            self.stack.push(start);
+            self.seen[start] = comp;
+            while let Some(i) = self.stack.pop() {
+                let (x, y) = (i % GW, i / GW);
+                area += 1;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+                let mut push = |j: usize| {
+                    if self.seen[j] < 0 && self.grid[j] >= th {
+                        self.seen[j] = comp;
+                        self.stack.push(j);
+                    }
+                };
+                if x > 0 { push(i - 1); }
+                if x + 1 < GW { push(i + 1); }
+                if y > 0 { push(i - GW); }
+                if y + 1 < GH { push(i + GW); }
+            }
+            comp += 1;
+            // pessoa: mancha com algum tamanho, mais alta que um risco, não a tela inteira
+            let (bw, bh) = (x1 + 1 - x0, y1 + 1 - y0);
+            if area >= 5 && bh >= 3 && bw <= GW * 2 / 3 && bh <= GH - 1 {
+                let b = [(x0 as f32 - 0.4) / GW as f32, (y0 as f32 - 0.4) / GH as f32, (x1 as f32 + 1.4) / GW as f32, (y1 as f32 + 1.4) / GH as f32];
+                out.push(Det { b: b.map(|v| v.clamp(0.0, 1.0)), conf: 0.0, kp: None });
+            }
+        }
+        out.sort_by(|a, b| {
+            let ar = |d: &Det| (d.b[2] - d.b[0]) * (d.b[3] - d.b[1]);
+            ar(b).total_cmp(&ar(a))
+        });
+        out.truncate(6);
+    }
+
+    /// Um passo do rastreador. `fresh` = chegaram detecções novas neste quadro.
+    pub fn update(&mut self, dets: &[Det], fresh: bool, dt: f32, ttl: f32) {
+        if fresh {
+            let mut used = [false; 16];
+            for d in dets.iter().take(16) {
+                let best = self
+                    .tracks
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| !used[*i])
+                    .map(|(i, t)| (i, iou(&t.b, &d.b)))
+                    .filter(|(_, v)| *v > 0.15)
+                    .max_by(|a, b| a.1.total_cmp(&b.1));
+                match best {
+                    Some((i, _)) => {
+                        used[i] = true;
+                        let t = &mut self.tracks[i];
+                        for k in 0..4 {
+                            t.b[k] += (d.b[k] - t.b[k]) * 0.55;
+                        }
+                        t.conf = d.conf;
+                        t.age = 0.0;
+                        t.kp = match (t.kp, d.kp) {
+                            (Some(mut a), Some(b)) => {
+                                for (p, q) in a.iter_mut().zip(b.iter()) {
+                                    p[0] += (q[0] - p[0]) * 0.6;
+                                    p[1] += (q[1] - p[1]) * 0.6;
+                                    p[2] = q[2];
+                                }
+                                Some(a)
+                            }
+                            (_, b) => b,
+                        };
+                    }
+                    None if self.tracks.len() < 8 => {
+                        self.next_id = self.next_id.wrapping_add(1);
+                        self.tracks.push(Track { id: self.next_id, b: d.b, conf: d.conf, alpha: 0.0, age: 0.0, kp: d.kp });
+                        if used.len() > self.tracks.len() - 1 {
+                            used[self.tracks.len() - 1] = true;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            for (i, t) in self.tracks.iter_mut().enumerate() {
+                if i < 16 && !used[i] {
+                    t.age += dt;
+                }
+            }
+        } else {
+            for t in &mut self.tracks {
+                t.age += dt;
+            }
+        }
+        for t in &mut self.tracks {
+            let target = if t.age < ttl * 0.5 { 1.0 } else { 0.0 };
+            t.alpha += (target - t.alpha) * (dt * 10.0).min(1.0);
+        }
+        self.tracks.retain(|t| t.age < ttl);
+    }
+
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+    }
+
+    /// Empacota para `ThemeUniforms::vis`.
+    /// `density` 0..1 = quantas caixas aparecem (intermitência por 4 batidas);
+    /// `boxes`/`skeleton` ligam cada camada; `isolate` 0..1 apaga fora das caixas.
+    pub fn pack(&self, real: bool, density: f32, boxes: bool, skeleton: bool, isolate: f32, beat_count: u32) -> [[f32; 4]; 64] {
+        let mut v = [[0.0f32; 4]; 64];
+        // papel: DJ = a caixa mais central e baixa (atrás da mesa), uma só
+        let dj = self
+            .tracks
+            .iter()
+            .max_by(|a, b| {
+                let s = |t: &Track| -((t.b[0] + t.b[2]) * 0.5 - 0.5).abs() + t.b[3] * 0.3 + (t.b[2] - t.b[0]) * (t.b[3] - t.b[1]);
+                s(a).total_cmp(&s(b))
+            })
+            .map(|t| t.id);
+        let phase = beat_count / 4;
+        let mut n = 0;
+        let mut nb = 0;
+        for t in &self.tracks {
+            let shown = boxes && hash(t.id, phase) < density;
+            if shown && n < 8 {
+                v[1 + n] = t.b;
+                v[9 + n] = [t.conf, if Some(t.id) == dj { 1.0 } else { 0.0 }, t.alpha, (t.id % 97) as f32];
+                n += 1;
+            }
+            if skeleton && nb < 3 {
+                if let Some(kp) = &t.kp {
+                    for (k, p) in kp.iter().enumerate() {
+                        v[17 + nb * KP + k] = [p[0], p[1], p[2] * t.alpha, 0.0];
+                    }
+                    nb += 1;
+                }
+            }
+        }
+        v[63] = [self.mean, 0.0, 0.0, 0.0];
+        v[0] = [n as f32, nb as f32, if real { 1.0 } else { 0.0 }, isolate];
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ornamento_acha_mancha_e_rastreia() {
+        // quadro escuro 320×180 com um "corpo" claro à direita
+        let (w, h) = (320u32, 180u32);
+        let mut buf = vec![10u8; (w * h * 4) as usize];
+        for y in 40..170 {
+            for x in 200..260 {
+                let o = ((y * w + x) * 4) as usize;
+                buf[o..o + 3].copy_from_slice(&[200, 200, 220]);
+            }
+        }
+        let mut v = Vision::default();
+        let mut d = Vec::new();
+        v.ornament(&buf, w, h, false, &mut d);
+        assert_eq!(d.len(), 1);
+        let b = d[0].b;
+        assert!(b[0] < 200.0 / 320.0 && b[2] > 260.0 / 320.0 && b[1] < 0.25 && b[3] > 0.9, "{b:?}");
+        for _ in 0..10 {
+            v.update(&d, true, 1.0 / 30.0, 0.4);
+        }
+        let p = v.pack(false, 1.0, true, true, 0.0, 0);
+        assert_eq!(p[0][0], 1.0);
+        assert!(p[9][2] > 0.9, "alfa sobe");
+        assert_eq!(p[9][1], 1.0, "a única caixa é o DJ");
+        // some depois do TTL
+        for _ in 0..20 {
+            v.update(&[], true, 1.0 / 30.0, 0.4);
+        }
+        assert_eq!(v.pack(false, 1.0, true, true, 0.0, 0)[0][0], 0.0);
+    }
+}

@@ -224,6 +224,26 @@ pub fn run(args: &[String]) -> Result<()> {
     tu.lens = s.lens;
     tu.ext = [s.sig.tension, s.drop_age, s.cut_age, 23.0 * 3600.0 + 41.0 * 60.0 + 7.0];
     tu.ext2 = [26.0, 11.0, 30.0, 0.0];
+    if s.theme == pulso_core::ThemeId::Spectral {
+        // caixas pelas manchas da própria imagem; --ms não se aplica aqui.
+        // Esqueleto de demonstração na maior caixa (só para conferir o desenho).
+        if let Some(path) = &s.image {
+            let img = image::open(path)?.to_rgba8();
+            let mut v = crate::vision::Vision::default();
+            let mut d = Vec::new();
+            v.ornament(img.as_raw(), img.width(), img.height(), false, &mut d);
+            if let Some(b) = d.first().map(|x| x.b) {
+                let (cx, w, y0, h) = ((b[0] + b[2]) * 0.5, b[2] - b[0], b[1], b[3] - b[1]);
+                let pt = |x: f32, y: f32| [cx + x * w, y0 + y * h, 0.9];
+                d[0].kp = Some([pt(-0.25, 0.25), pt(0.25, 0.25), pt(-0.35, 0.45), pt(0.35, 0.45), pt(-0.2, 0.6), pt(0.3, 0.62), pt(-0.15, 0.7), pt(0.15, 0.7), pt(-0.15, 0.85), pt(0.15, 0.85), pt(0.0, 0.1), pt(0.0, 0.22)]);
+                d[0].conf = 0.86;
+            }
+            for _ in 0..12 {
+                v.update(&d, true, 1.0 / 30.0, 0.8);
+            }
+            tu.vis = v.pack(true, 1.0, true, true, 0.0, s.sig.beat_count);
+        }
+    }
     let frame = Frame { theme: s.theme, tu, ou: vis.out_uniforms(&s.sig, &p, &s.ms), tr, safety: SafetyFrame::default() };
     // vários quadros congelados: o rastro (feedback) converge como no web congelado
     let t0 = std::time::Instant::now();

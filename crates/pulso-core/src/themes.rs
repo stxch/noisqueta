@@ -20,6 +20,7 @@ pub enum ThemeId {
     Subsolo,
     Estilhaco,
     Sangria,
+    Spectral,
 }
 
 impl ThemeId {
@@ -41,6 +42,7 @@ impl ThemeId {
             ThemeId::Subsolo => "subsolo",
             ThemeId::Estilhaco => "estilhaco",
             ThemeId::Sangria => "sangria",
+            ThemeId::Spectral => "spectral",
         }
     }
     pub fn from_key(k: &str) -> Option<Self> {
@@ -48,7 +50,7 @@ impl ThemeId {
     }
     /// Família Câmera: processa a imagem real do set (webcam, celular, vídeo).
     pub fn is_camera(self) -> bool {
-        matches!(self, ThemeId::Noite | ThemeId::Esfera | ThemeId::Recorte | ThemeId::Vhs | ThemeId::Cyber | ThemeId::Found)
+        matches!(self, ThemeId::Noite | ThemeId::Esfera | ThemeId::Recorte | ThemeId::Vhs | ThemeId::Cyber | ThemeId::Found | ThemeId::Spectral)
     }
     pub fn def(self) -> &'static ThemeDef {
         &THEMES[self as usize]
@@ -57,7 +59,7 @@ impl ThemeId {
 
 /// Ordem dos temas: teclas 1–9 e 0 para os dez primeiros (os 4 primeiros vêm
 /// do index.html; 5–0 é a família Câmera); os seguintes só pelo painel.
-pub const ORDER: [ThemeId; 16] = [
+pub const ORDER: [ThemeId; 17] = [
     ThemeId::Xerox,
     ThemeId::Simas,
     ThemeId::Analog,
@@ -74,6 +76,7 @@ pub const ORDER: [ThemeId; 16] = [
     ThemeId::Subsolo,
     ThemeId::Estilhaco,
     ThemeId::Sangria,
+    ThemeId::Spectral,
 ];
 
 pub struct ThemeDef {
@@ -90,7 +93,7 @@ fn tp(cb: &str, cm: &str, ch: &str, zoom: f32, warp: f32, rgb: f32, glitch: f32,
     ThemeParams { c_b: cb.into(), c_m: cm.into(), c_h: ch.into(), zoom, warp, rgb, glitch, solar, mix, trail, spin, flash, kal, grain, contrast }
 }
 
-pub static THEMES: [ThemeDef; 16] = [
+pub static THEMES: [ThemeDef; 17] = [
     ThemeDef {
         id: ThemeId::Xerox,
         name: "Xerox",
@@ -218,6 +221,14 @@ pub static THEMES: [ThemeDef; 16] = [
         extra: "Escorrido (menos viscoso)",
         desc: "Tinta escorrendo: a imagem vira impressão de uma cor que sangra para baixo. O grave aumenta o escorrido, o kick pinga gotas, a caixa borra de lado, o build-up deixa tudo escorrer e o drop lava a imagem de volta.",
         d: || tp("#0a0404", "#8a0f14", "#efe6dc", 0.8, 0.5, 0.5, 0.5, 0.3, 0.85, 0.3, 0.0, 0.04, 0.0, 0.0, 0.1),
+    },
+    ThemeDef {
+        id: ThemeId::Spectral,
+        name: "Spectral",
+        genres: "techno, minimal, experimental, deeptech",
+        extra: "Recheio colorido",
+        desc: "A filmagem lida por uma máquina: fundo preto, corpos em lilás com miolo branco, caixas tremidas com rótulo (DJ, dancer) e esqueleto quando a detecção está ligada. Dentro das caixas o recheio troca a cada 8 batidas (contorno, espelho cinza, fluido colorido); o drop solta o fluido, o build-up acende mais caixas, o breakdown deixa só os contornos.",
+        d: || tp("#030208", "#7a74f0", "#f2f0ff", 0.7, 0.5, 0.5, 0.35, 0.3, 0.9, 0.15, 0.0, 0.04, 0.0, 0.0, 0.0),
     },
 ];
 

@@ -58,6 +58,12 @@ fn glyph(c: u32) -> u32 {
     case 21u: { return 29257u; } // L
     case 22u: { return 9389u; } // Y (aprox.)
     case 23u: { return 448u; }   // -
+    case 24u: { return 15211u; } // D
+    case 25u: { return 23403u; } // N
+    case 26u: { return 11044u; } // J
+    case 27u: { return 29847u; } // I
+    case 28u: { return 4815u; }  // F
+    case 29u: { return 31567u; } // G
     default: { return 0u; }
   }
 }

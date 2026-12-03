@@ -15,6 +15,8 @@ struct U {
   ext2: vec4f,
   // lente da câmera (tipo, intensidade), dinamismo dos cortes, livre
   lens: vec4f,
+  // visão (tema Spectral): ver ThemeUniforms::vis
+  vis: array<vec4f, 64>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
