@@ -28,6 +28,13 @@ struct Track {
     alpha: f32,
     age: f32,
     kp: Option<[[f32; 3]; KP]>,
+    // entre análises (6/s) o esqueleto anda sozinho: alvo previsto pela
+    // velocidade da última leitura e o desenhado segue o alvo suave a 60 fps
+    rk: Option<[[f32; 3]; KP]>,
+    tk: [[f32; 2]; KP],
+    vk: [[f32; 2]; KP],
+    tb: [f32; 4],
+    vb: [f32; 4],
 }
 
 #[derive(Default)]
@@ -157,26 +164,51 @@ impl Vision {
                     Some((i, _)) => {
                         used[i] = true;
                         let t = &mut self.tracks[i];
+                        let gap = (t.age + dt).clamp(0.05, 0.5);
                         for k in 0..4 {
-                            t.b[k] += (d.b[k] - t.b[k]) * 0.55;
+                            let v = ((d.b[k] - t.tb[k]) / gap).clamp(-1.5, 1.5);
+                            t.vb[k] += (v - t.vb[k]) * 0.5;
+                            t.tb[k] = d.b[k];
                         }
                         t.conf = d.conf;
                         t.age = 0.0;
-                        t.kp = match (t.kp, d.kp) {
-                            (Some(mut a), Some(b)) => {
-                                for (p, q) in a.iter_mut().zip(b.iter()) {
-                                    p[0] += (q[0] - p[0]) * 0.6;
-                                    p[1] += (q[1] - p[1]) * 0.6;
-                                    p[2] = q[2];
+                        match (t.rk, d.kp) {
+                            (Some(a), Some(b)) => {
+                                for k in 0..KP {
+                                    for c in 0..2 {
+                                        // ponto que pulou longe (erro da IA): sem velocidade
+                                        let v = (b[k][c] - a[k][c]) / gap;
+                                        let v = if v.abs() > 2.0 || b[k][2] < 0.3 { 0.0 } else { v };
+                                        t.vk[k][c] += (v - t.vk[k][c]) * 0.5;
+                                        t.tk[k][c] = b[k][c];
+                                    }
                                 }
-                                Some(a)
+                                let mut kp = t.kp.unwrap_or(b);
+                                for k in 0..KP {
+                                    kp[k][2] = b[k][2];
+                                }
+                                t.kp = Some(kp);
                             }
-                            (_, b) => b,
-                        };
+                            (_, Some(b)) => {
+                                for k in 0..KP {
+                                    t.tk[k] = [b[k][0], b[k][1]];
+                                    t.vk[k] = [0.0; 2];
+                                }
+                                t.kp = Some(b);
+                            }
+                            _ => t.kp = None,
+                        }
+                        t.rk = d.kp;
                     }
                     None if self.tracks.len() < 8 => {
                         self.next_id = self.next_id.wrapping_add(1);
-                        self.tracks.push(Track { id: self.next_id, b: d.b, conf: d.conf, alpha: 0.0, age: 0.0, kp: d.kp });
+                        let mut tk = [[0.0; 2]; KP];
+                        if let Some(k) = &d.kp {
+                            for i in 0..KP {
+                                tk[i] = [k[i][0], k[i][1]];
+                            }
+                        }
+                        self.tracks.push(Track { id: self.next_id, b: d.b, conf: d.conf, alpha: 0.0, age: 0.0, kp: d.kp, rk: d.kp, tk, vk: [[0.0; 2]; KP], tb: d.b, vb: [0.0; 4] });
                         if used.len() > self.tracks.len() - 1 {
                             used[self.tracks.len() - 1] = true;
                         }
@@ -192,6 +224,28 @@ impl Vision {
         } else {
             for t in &mut self.tracks {
                 t.age += dt;
+            }
+        }
+        // previsão (até 0,3 s depois da leitura) + perseguição suave
+        let follow = 1.0 - (-dt * 16.0).exp();
+        for t in &mut self.tracks {
+            if t.age < 0.3 {
+                for k in 0..4 {
+                    t.tb[k] += t.vb[k] * dt;
+                }
+                for k in 0..KP {
+                    t.tk[k][0] += t.vk[k][0] * dt;
+                    t.tk[k][1] += t.vk[k][1] * dt;
+                }
+            }
+            for k in 0..4 {
+                t.b[k] += (t.tb[k] - t.b[k]) * follow;
+            }
+            if let Some(kp) = &mut t.kp {
+                for k in 0..KP {
+                    kp[k][0] += (t.tk[k][0] - kp[k][0]) * follow;
+                    kp[k][1] += (t.tk[k][1] - kp[k][1]) * follow;
+                }
             }
         }
         for t in &mut self.tracks {
@@ -416,5 +470,41 @@ mod mask_tests {
         assert_eq!(bit(MW / 2, MH * 6 / 10), 1, "tronco");
         assert_eq!(bit(2, MH / 2), 0, "borda esquerda vazia");
         assert_eq!(bit(MW - 3, MH / 2), 0, "borda direita vazia");
+    }
+}
+
+#[cfg(test)]
+mod fluido {
+    use super::*;
+
+    // pessoa andando para a direita a 0,3/s; IA a 6/s, tela a 60 fps:
+    // entre leituras o esqueleto precisa continuar andando (sem degraus)
+    #[test]
+    fn esqueleto_anda_entre_leituras() {
+        let mut v = Vision::default();
+        let det = |x: f32| {
+            let kp = [[x, 0.4, 0.9]; KP];
+            Det { b: [x - 0.1, 0.2, x + 0.1, 0.9], conf: 0.9, kp: Some(kp) }
+        };
+        let dt = 1.0 / 60.0;
+        let mut last = 0.0;
+        let mut steps = Vec::new();
+        for f in 0..120 {
+            let t = f as f32 * dt;
+            let fresh = f % 10 == 0;
+            let d = [det(0.3 + 0.3 * t)];
+            v.update(if fresh { &d } else { &[] }, fresh, dt, 0.45);
+            let x = v.tracks[0].kp.unwrap()[0][0];
+            if f > 30 {
+                steps.push(x - last);
+                // atraso pequeno em relação à posição real
+                assert!((0.3 + 0.3 * t - x).abs() < 0.03, "f{f}: {x}");
+            }
+            last = x;
+        }
+        // nenhum quadro parado nem salto grande
+        let max = steps.iter().cloned().fold(0.0f32, f32::max);
+        let min = steps.iter().cloned().fold(1.0f32, f32::min);
+        assert!(min > 0.0005 && max < 0.02, "min {min} max {max}");
     }
 }
