@@ -228,10 +228,12 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   // 0 tudo, 1 só esqueleto, 2 caixas + esqueleto, 3 uma caixa vazia,
   // 4 fluido numa caixa, 5 preto, 6 só a câmera
   let cut = u.vis[56].y;
-  let st = floor(u.t * (3.5 + tension() * 3.0 + drop_k() * 4.0)) + u.bc * 7.0;
+  // fora do drop: troca a cada 2 batidas e a câmera fica sempre; no drop: metralhado
+  let indrop = drop_k() > 0.25;
+  let st = select(floor(u.bc / 2.0), floor(u.t * 7.0) + u.bc * 7.0 + 500.0, indrop);
   var scn = 0u;
   if (hash(vec2f(st, 3.7)) < cut) { scn = 1u + min(u32(hash(vec2f(st, 8.1)) * 6.0), 5u); }
-  let camL = select(0.0, 1.0, scn == 0u || scn == 6u);
+  let camL = select(0.0, 1.0, scn == 0u || scn == 6u || !indrop);
   let boxL = scn == 0u || scn == 2u || scn == 3u || scn == 4u;
   let skL = scn == 0u || scn == 1u || scn == 2u;
   let fluidL = scn == 4u;
