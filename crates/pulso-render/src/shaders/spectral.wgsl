@@ -26,14 +26,8 @@ fn tex2scr(t: vec2f) -> vec2f {
 
 // (corpo, detalhe) pelo limiar local
 fn ilum(c: vec3f) -> f32 { return mix(lum(c), 1.0 - lum(c), u.vis[56].x); }
-fn spec_mask(p0: vec2f) -> vec2f {
-  // contornos vivos: a imagem escorre devagar num fluxo de ruído e o grave
-  // empurra uma onda do centro para fora
-  let fq = p0 * 3.0;
-  let fl = vec2f(noise(fq + vec2f(u.t * 0.35, 0.0)), noise(fq + vec2f(7.3, -u.t * 0.3))) - 0.5;
-  let rr = length(p0);
-  let wave = sin(rr * 18.0 - u.t * 6.0) * u.b * 0.006;
-  let p = p0 + fl * (0.012 + u.b * 0.03 + drop_k() * 0.02) + p0 / max(rr, 1e-3) * wave;
+// (corpo, detalhe, borda). A imagem fica parada; só as bordas vivem.
+fn spec_mask(p: vec2f) -> vec3f {
   let l = ilum(src(p));
   let r = 0.035;
   var m = 0.0;
@@ -42,14 +36,18 @@ fn spec_mask(p0: vec2f) -> vec2f {
     m += ilum(src(p + vec2f(cos(a), sin(a)) * r));
   }
   m /= 6.0;
-  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * 0.06 - u.beat * 0.03;
+  // bordas vivas: o limiar ondula devagar no espaço (a linha "respira" no
+  // lugar) e o grave engrossa um pouco
+  let shim = (noise(p * 5.0 + vec2f(u.t * 0.4, -u.t * 0.3)) - 0.5) * 0.03;
+  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * 0.025 + shim;
   // só contraste local: parede lisa (clara ou escura) fica preta, como no vídeo
   var body = smoothstep(0.0, 0.03, l - m - th * 0.5) * smoothstep(0.03, 0.08, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
   let g = mix(u.vis[63].x, 1.0 - u.vis[63].x, u.vis[56].x);
   _ = g;
   let det = smoothstep(0.1, 0.25, l - m) * body;
-  return vec2f(body, det);
+  let edge = (1.0 - smoothstep(0.0, 0.03, abs(l - m - th * 0.5 - 0.015))) * smoothstep(0.03, 0.08, l);
+  return vec3f(body, det, edge);
 }
 
 // letras do rótulo: 0 DANCER, 1 DJ, 2 IDENTIFYING
@@ -226,7 +224,10 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   var cst = u.vis[63].y * (1.0 + drop_k() * 0.5);
   let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
-  col = mix(col, bodyc * (0.7 + 0.5 * u.b + 0.35 * u.beat + 0.25 * u.h * noise(p * 6.0 + u.t)) * fill, body);
+  col = mix(col, bodyc * 0.85 * fill, body);
+  // só a borda acende com o som (onda que corre pela linha)
+  let run = 0.5 + 0.5 * sin(dot(p, vec2f(9.0, 6.0)) - u.t * 5.0);
+  col += mix(bodyc, vec3f(1.0), 0.35) * mk.z * (0.15 + u.b * 0.7 + u.beat * 0.5 + u.h * run * 0.4) * fill;
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
