@@ -26,7 +26,7 @@ fn tex2scr(t: vec2f) -> vec2f {
 
 // (corpo, detalhe) pelo limiar local
 fn ilum(c: vec3f) -> f32 { return mix(lum(c), 1.0 - lum(c), u.vis[56].x); }
-fn spec_mask(p: vec2f) -> vec2f {
+fn spec_mask(p: vec2f, dth: f32) -> vec2f {
   let l = ilum(src(p));
   let r = 0.035;
   var m = 0.0;
@@ -35,7 +35,7 @@ fn spec_mask(p: vec2f) -> vec2f {
     m += ilum(src(p + vec2f(cos(a), sin(a)) * r));
   }
   m /= 6.0;
-  let th = 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03;
+  let th = max(dth + 0.04 + tension() * 0.08 - drop_k() * 0.03 - u.b * u.zoom * 0.03, 0.014);
   // só contraste local: parede lisa (clara ou escura) fica preta, como no vídeo
   var body = smoothstep(0.0, 0.03, l - m - th * 0.5) * smoothstep(0.03, 0.08, l);
   // cena clara (parede branca): só o que passa da luz média do quadro
@@ -205,7 +205,14 @@ fn constel(qp: vec2f, cell: f32, g: f32, dens: f32, reach: f32) -> vec2f {
 
 fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let p = kal(rot(u.rot * 0.2) * p_in);
-  let mk = spec_mask(p);
+  // algumas manchas vivas (~1/4, sorteadas a cada 2 batidas; 1 no drop): a
+  // própria forma pulsa — engorda no grave e no kick e se deforma um pouco
+  let pseed = floor(u.bc / select(2.0, 1.0, drop_k() > 0.25));
+  let reg = noise(p * 2.2 + vec2f(hash(vec2f(pseed, 1.3)), hash(vec2f(pseed, 7.9))) * 50.0);
+  let pick = smoothstep(0.58, 0.68, reg);
+  let pw = clamp(u.b * 1.2 + u.beat * 0.8, 0.0, 1.5) * pick;
+  let flw = vec2f(noise(p * 7.0 + vec2f(u.t * 1.5, 0.0)), noise(p * 7.0 + vec2f(9.1, -u.t * 1.3))) - 0.5;
+  let mk = spec_mask(p + flw * pw * 0.04, -pw * 0.1);
   var body = mk.x;
   var det = mk.y;
   // caixa: contorno invertido por um instante
@@ -220,13 +227,6 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let fill = mix(1.0, max(u.vis[63].z, 0.6), clamp(u.vis[63].y, 0.0, 1.0));
   var col = u.cb.rgb;
   col = mix(col, bodyc * (0.85 + 0.3 * u.beat * u.zoom) * fill, body);
-  // algumas manchas vivas: ~1/4 dos contornos, sorteados de novo a cada
-  // 2 batidas (1 no drop), acendem e tremem com o grave; o resto fica quieto
-  let pseed = floor(u.bc / select(2.0, 1.0, drop_k() > 0.25));
-  let reg = noise(p * 2.2 + vec2f(hash(vec2f(pseed, 1.3)), hash(vec2f(pseed, 7.9))) * 50.0);
-  let pick = smoothstep(0.6, 0.68, reg);
-  let wob = 0.75 + 0.25 * sin(u.t * 9.0 + reg * 30.0);
-  col = mix(col, mix(bodyc, vec3f(1.0), 0.45) * 1.3, body * pick * clamp(u.b * 1.1 + u.beat * 0.7, 0.0, 1.0) * wob * fill);
   col = mix(col, u.ch.rgb * 0.75, det * u.mix * fill * 0.7);
   // grão escuro
   col += sensor(2.0) * 0.03 * body;
