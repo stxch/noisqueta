@@ -203,6 +203,15 @@ fn constel(qp: vec2f, cell: f32, g: f32, dens: f32, reach: f32) -> vec2f {
   return vec2f(ln, dt);
 }
 
+// arco-íris líquido com contorno fino escuro (como no vídeo)
+fn fluid_rgb(q: vec2f) -> vec3f {
+  let w = q * 6.0 + vec2f(noise(q * 5.0 + u.t * 0.4), noise(q * 5.0 - u.t * 0.3)) * 2.5;
+  let nn = noise(w) * 3.0 + noise(w * 2.3 + 7.0) * 0.8 + u.t * 0.15 + u.hue;
+  let band = fract(nn * 1.5);
+  let edge = smoothstep(0.0, 0.05, band) * smoothstep(1.0, 0.95, band);
+  return min(hue(vec3f(1.0, 0.15, 0.25), fract(nn * 0.35)) * 1.5 + vec3f(0.1), vec3f(1.0)) * (0.15 + 0.85 * edge);
+}
+
 fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   let p = kal(rot(u.rot * 0.2) * p_in);
   // algumas manchas vivas (~1/4): a região viva flutua devagar pela cena
@@ -292,12 +301,7 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
         col = mix(col, vec3f(smoothstep(0.1, 0.8, g) * tr), al * 0.9);
       } else if (mode == 2u) {
         // fluido colorido só no corpo
-        let w = q * 6.0 + vec2f(noise(q * 5.0 + u.t * 0.4), noise(q * 5.0 - u.t * 0.3)) * 2.5;
-        let nn = noise(w) * 3.0 + noise(w * 2.3 + 7.0) * 0.8 + u.t * 0.15 + u.hue;
-        // arco-íris líquido com contorno fino escuro (como no vídeo)
-        let band = fract(nn * 1.5);
-        let edge = smoothstep(0.0, 0.05, band) * smoothstep(1.0, 0.95, band);
-        let fl = min(hue(vec3f(1.0, 0.15, 0.25), fract(nn * 0.35)) * 1.5 + vec3f(0.1), vec3f(1.0)) * (0.15 + 0.85 * edge);
+        let fl = fluid_rgb(q);
         // com esqueleto, o fluido segue o corpo (tronco e braços); sem, a mancha
         let bm = body_mask(qp);
         let shape = select(body, select(max(bm, body * 0.25), bm, fluidL), bm >= 0.0);
@@ -345,6 +349,25 @@ fn theme(uv: vec2f, p_in: vec2f) -> vec3f {
   }
   // isolar: fora das caixas some
   _ = isolate;
+
+  // fantasma solto: em alguns trechos (4 batidas) o corpo colorido escapa
+  // da caixa e desliza para o lado, com um rastro mais fraco
+  let gseed = floor(u.bc / 4.0);
+  let gfree = hash(vec2f(gseed, 2.2)) < 0.35 + drop_k() * 0.4 && u.vis[0].y > 0.5;
+  if (gfree) {
+    let dir = select(-1.0, 1.0, hash(vec2f(gseed, 4.4)) > 0.5);
+    let ph = fract(u.t * 0.25 + hash(vec2f(gseed, 6.6)));
+    let sway = sin(ph * 6.2832);
+    for (var e = 0; e < 2; e++) {
+      let f = select(1.0, 0.55, e == 1);
+      let off = vec2f(dir * (0.05 + 0.12 * (0.5 + 0.5 * sway)), -0.03 * sway) * u.res.y * f;
+      let bm = body_mask(qp - off);
+      if (bm > 0.0) {
+        let gq = q - off / u.res;
+        col = mix(col, fluid_rgb(gq) * 0.6, bm * select(0.8, 0.35, e == 1) * clamp(0.6 + u.b * 0.6, 0.0, 1.0));
+      }
+    }
+  }
 
   // esqueletos
   let nb = select(0, i32(u.vis[0].y), skL);
