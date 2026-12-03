@@ -29,7 +29,13 @@ pub enum Source {
     /// Canto 3D (precisa de `p3`): 0 visual dobrado na quina, 1 onda que sai da
     /// quina, 2 grade 3D, 3 túnel, 4 ilusão (cubo flutuando, visto do olho).
     Corner(u8),
+    /// Waveform do master ao vivo (linha subida com `set_camera(WAVE, …)`):
+    /// estilo 0 RGB, 1 cor única, 2 fósforo.
+    Wave(u8),
 }
+
+/// Nome interno da textura da waveform (vai pelo mesmo caminho das câmeras).
+pub const WAVE: &str = "__waveform";
 
 /// Uma superfície pronta para a GPU.
 #[derive(Clone, Debug)]
@@ -67,7 +73,7 @@ struct S {
   c01: vec4f,       // canto 0 (xy), canto 1 (zw), em 0..1 da saída
   c23: vec4f,       // canto 2, canto 3
   h0: vec4f, h1: vec4f, h2: vec4f,   // homografia inversa (saída -> 0..1 da superfície)
-  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12, 5 escada de cinza, 6 canto 3D)
+  misc: vec4f,      // res.x, res.y, opacidade, modo (0 imagem, 1 máscara, 2 cor, 3 teste, 4 imagem NV12, 5 escada de cinza, 6 canto 3D, 7 waveform)
   ed: vec4f,        // edição, selecionada, tamanho da imagem NV12 (w, h)
   crop: vec4f,      // recorte da fonte: x, y, largura, altura
   col: vec4f,       // cor da fonte "cor"
@@ -205,7 +211,33 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let suv = s.crop.xy + uv * s.crop.zw;
   var col: vec3f;
   let mode = s.misc.w;
-  if (mode > 5.5) {
+  if (mode > 6.5) {
+    // waveform do master: barras simétricas, as mais novas à direita
+    let n = i32(textureDimensions(src).x);
+    let xi = clamp(i32(clamp(suv.x, 0.0, 0.9999) * f32(n)), 0, n - 1);
+    let v = textureLoad(src, vec2i(xi, 0), 0);
+    let amp = min(v.r * 0.55 + v.g * 0.3 + v.b * 0.15, 1.0);
+    let d = abs(suv.y - 0.5) * 2.0;
+    let st = s.eye.w;
+    var c = s.col.rgb;
+    if (st < 0.5) {
+      let sum = v.r + v.g + v.b + 0.001;
+      c = min(vec3f(0.25) + 0.75 * v.rgb / sum * 1.6, vec3f(1.0));
+    } else if (st > 1.5) {
+      c = vec3f(0.35, 1.0, 0.5);
+    }
+    var a = select(0.0, 0.55 + 0.45 * (1.0 - d / max(amp, 0.01)), d <= amp);
+    if (st > 1.5) {
+      // linha contínua: liga a amplitude desta coluna à da vizinha (sem buracos nos saltos)
+      let v2 = textureLoad(src, vec2i(max(xi - 1, 0), 0), 0);
+      let amp2 = min(v2.r * 0.55 + v2.g * 0.3 + v2.b * 0.15, 1.0);
+      let px = fwidth(suv.y) * 2.5;
+      let lo = min(amp, amp2) - px;
+      let hi = max(amp, amp2) + px;
+      a = select(0.0, 1.0, d >= lo && d <= hi);
+    }
+    col = c * a * (1.0 + 0.4 * v.a);
+  } else if (mode > 5.5) {
     // canto 3D: visual dobrado na quina + efeito
     let base = textureSampleLevel(src, smp, unfold(pos3(uv)), 0.0).rgb;
     col = corner_fx(uv, base);
@@ -416,13 +448,17 @@ impl Mapper {
                 Source::Extra => (0.0, None, [0.0; 2], [0.0; 3]),
                 Source::Corner(_) if s.p3.is_some() => (6.0, None, [0.0; 2], s.tint),
                 Source::Corner(_) => (0.0, None, [0.0; 2], [0.0; 3]),
+                Source::Wave(_) => match self.cams.get_key_value(WAVE) {
+                    Some((k, _)) => (7.0, Some(k), [0.0; 2], s.tint),
+                    None => (2.0, None, [0.0; 2], [0.0; 3]),
+                },
             };
             kinds.push((mode, cam, wh));
             let h = square_to_quad_inv(s.quad);
             let q = s.quad;
             let cr = s.crop;
             let p3 = s.p3.unwrap_or([[0.0; 3]; 4]);
-            let kind = match s.source { Source::Corner(k) => k as f32, _ => 0.0 };
+            let kind = match s.source { Source::Corner(k) | Source::Wave(k) => k as f32, _ => 0.0 };
             let data: [f32; 60] = [
                 q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1],
                 h[0][0], h[0][1], h[0][2], 0.0, h[1][0], h[1][1], h[1][2], 0.0, h[2][0], h[2][1], h[2][2], 0.0,

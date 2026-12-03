@@ -340,6 +340,32 @@ pub fn mapping_png(args: &[String]) -> Result<()> {
         let px = r.read_texture(&tex)?;
         let path = format!("{out}-{suf}.png");
         if !edit {
+            // waveform do master sintética (kick a cada 30 quadros, médio/agudo ondulando)
+            let mut wh = pulso_core::wave::WaveHistory::default();
+            for i in 0..pulso_core::wave::LEN {
+                let f = i as f32;
+                let k = if i % 30 < 4 { 1.0 } else { 0.0 };
+                wh.push(0.3 + 1.1 * k + 0.2 * (f * 0.05).sin().abs(), 0.4 + 0.4 * (f * 0.11).sin().abs(), 0.2 + 0.5 * (f * 0.23).cos().abs(), k);
+            }
+            let mut row = Vec::new();
+            wh.row(&mut row);
+            m.set_camera(&r, pulso_render::mapping::WAVE, pulso_core::wave::LEN as u32, 1, false, 1, &row);
+            for (st, nome) in [(0u8, "rgb"), (1, "mono"), (2, "fosforo")] {
+                let ws = [SurfaceGpu { quad: [[0.05, 0.3], [0.95, 0.25], [0.95, 0.75], [0.05, 0.7]], source: Source::Wave(st), ..s([[0.0; 2]; 4], false, false, false) }];
+                let mut enc = r.device().create_command_encoder(&Default::default());
+                m.compose(&r, &mut enc, &view, pulso_render::FORMAT, (w, h), &ws, 0.0, false, None, Default::default());
+                r.queue().submit([enc.finish()]);
+                let px = r.read_texture(&tex)?;
+                let p = format!("{out}-onda-{nome}.png");
+                image::RgbaImage::from_raw(w, h, px).ok_or_else(|| anyhow!("quadro"))?.save(&p)?;
+                println!("salvo: {p}");
+            }
+            // a mesma waveform como imagem da sobreposição da gravação
+            let mut img = Vec::new();
+            wh.image(512, 96, pulso_core::wave::WaveStyle::Rgb, [1.0; 3], &mut img);
+            image::RgbaImage::from_raw(512, 96, img).ok_or_else(|| anyhow!("onda"))?.save(format!("{out}-onda-sobreposicao.png"))?;
+        }
+        if !edit {
             // canto 3D no layout do quarto do Enzo: um PNG por modo
             let mut room = pulso_core::room::RoomConfig::default();
             room.add_corner();

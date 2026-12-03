@@ -449,6 +449,9 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     "escada" => "escada de cinza".to_string(),
                     c if c.starts_with("camera:") => format!("câmera {}", &c["camera:".len()..]),
                     c if c.starts_with("tema:") => format!("tema {}", pulso_core::ThemeId::from_key(&c["tema:".len()..]).map(|t| t.def().name).unwrap_or("?")),
+                    "onda:rgb" => "waveform do master (RGB)".to_string(),
+                    "onda:mono" => "waveform do master (cor)".to_string(),
+                    "onda:fosforo" => "waveform do master (fósforo)".to_string(),
                     "canto:visual" => "canto: visual dobrado".to_string(),
                     "canto:onda" => "canto: onda da quina".to_string(),
                     "canto:grade" => "canto: grade 3D".to_string(),
@@ -477,6 +480,9 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                     for n in &cam_names {
                         pick(ui, format!("camera:{n}"), &format!("câmera {n}"));
                     }
+                    pick(ui, "onda:rgb".into(), "waveform do master (RGB por banda)");
+                    pick(ui, "onda:mono".into(), "waveform do master (uma cor)");
+                    pick(ui, "onda:fosforo".into(), "waveform do master (fósforo)");
                     pick(ui, "cor".into(), "cor");
                     pick(ui, "teste".into(), "grade de teste (calibração)");
                     pick(ui, "escada".into(), "escada de cinza (exposição da câmera)");
@@ -486,7 +492,7 @@ fn mapping_section(ui: &mut egui::Ui, u: &mut UiCtx) {
                         pick(ui, format!("tema:{}", t.key()), &format!("tema {}", t.def().name));
                     }
                 });
-                if s.source == "cor" || s.source.starts_with("canto:") {
+                if s.source == "cor" || s.source.starts_with("canto:") || s.source == "onda:mono" {
                     u.changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("cor dos efeitos").changed();
                 }
                 // malha para superfície curva ou torta
@@ -725,7 +731,7 @@ fn look_section(ui: &mut egui::Ui, u: &mut UiCtx) {
 fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
     section(ui, "Logo na tela", true, |ui| {
         ui.horizontal(|ui| {
-            for (m, n) in [("nenhum", "nenhum"), ("escudo", "escudo NQT"), ("png", "meu logo (PNG)")] {
+            for (m, n) in [("nenhum", "nenhum"), ("escudo", "escudo NQT"), ("png", "meu logo (PNG)"), ("onda", "waveform do master")] {
                 if ui.selectable_label(u.p.overlay.mode == m, n).clicked() {
                     if m == "png" && u.p.overlay.png.is_empty() {
                         u.actions.push(Action::OverlayPick);
@@ -742,6 +748,17 @@ fn overlay_section(ui: &mut egui::Ui, u: &mut UiCtx) {
         if u.p.overlay.mode == "nenhum" {
             ui.label(RichText::new("Seu nome, a festa ou o coletivo no canto do telão e da gravação. Use PNG com fundo transparente.").small().color(DIM));
             return;
+        }
+        if u.p.overlay.mode == "onda" {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("estilo").small().color(DIM)).on_hover_text("Waveform do som que está saindo (o master), não dos decks separados.");
+                for (k, n) in [("", "RGB"), ("mono", "cor do tema"), ("fosforo", "fósforo")] {
+                    if ui.selectable_label(u.p.overlay.png == k, n).clicked() {
+                        u.p.overlay.png = k.into();
+                        u.changed = true;
+                    }
+                }
+            });
         }
         ui.horizontal(|ui| {
             for (c, n) in [("se", "↖"), ("sd", "↗"), ("centro", "centro"), ("ie", "↙"), ("id", "↘")] {

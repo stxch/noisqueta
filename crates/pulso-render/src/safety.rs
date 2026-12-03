@@ -82,6 +82,7 @@ pub(crate) struct Safety {
     bg_a: wgpu::BindGroup,
     ov_buf: wgpu::Buffer,
     ov_view: wgpu::TextureView,
+    ov_tex: Option<wgpu::Texture>,
     ov_samp: wgpu::Sampler,
     /// Tamanho do logo carregado (0 = nenhum).
     pub ov_size: (u32, u32),
@@ -181,12 +182,12 @@ impl Safety {
         });
         let ov_buf = buf("seg-logo", std::mem::size_of::<Ov>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let ov_samp = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("logo"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let ov_view = Self::ov_texture(device, None, 1, 1, &[0, 0, 0, 0]);
+        let (_ov_t, ov_view) = Self::ov_texture(device, None, 1, 1, &[0, 0, 0, 0]);
         let (bg_m, bg_a) = Self::groups(device, &lay_m, &lay_a, &parts, &st, pre, &ov_buf, &ov_view, &ov_samp);
-        Self { measure, state, apply, lay_m, lay_a, parts, st, su, bg_m, bg_s, bg_a, ov_buf, ov_view, ov_samp, ov_size: (0, 0) }
+        Self { measure, state, apply, lay_m, lay_a, parts, st, su, bg_m, bg_s, bg_a, ov_buf, ov_view, ov_tex: None, ov_samp, ov_size: (0, 0) }
     }
 
-    fn ov_texture(device: &wgpu::Device, queue: Option<&wgpu::Queue>, w: u32, h: u32, rgba: &[u8]) -> wgpu::TextureView {
+    fn ov_texture(device: &wgpu::Device, queue: Option<&wgpu::Queue>, w: u32, h: u32, rgba: &[u8]) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("logo"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -205,7 +206,26 @@ impl Safety {
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         }
-        tex.create_view(&Default::default())
+        let v = tex.create_view(&Default::default());
+        (tex, v)
+    }
+
+    /// Atualiza o logo no lugar (mesmo tamanho), sem recriar textura nem
+    /// bind group — para a waveform ao vivo na gravação. Devolve false se o
+    /// tamanho mudou (aí use `set_overlay`).
+    pub fn write_overlay(&self, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> bool {
+        match &self.ov_tex {
+            Some(t) if self.ov_size == (w, h) && rgba.len() >= (w * h * 4) as usize => {
+                queue.write_texture(
+                    t.as_image_copy(),
+                    rgba,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: None },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Troca o logo (RGBA8, linha 0 = topo). `pre` para refazer o bind group.
@@ -213,7 +233,9 @@ impl Safety {
         if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
             return;
         }
-        self.ov_view = Self::ov_texture(device, Some(queue), w, h, rgba);
+        let (t, v) = Self::ov_texture(device, Some(queue), w, h, rgba);
+        self.ov_view = v;
+        self.ov_tex = Some(t);
         self.ov_size = (w, h);
         self.rebind(device, pre);
     }

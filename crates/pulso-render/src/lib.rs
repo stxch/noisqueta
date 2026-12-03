@@ -483,6 +483,14 @@ impl Renderer {
         self.safety.set_overlay(&self.device, &self.queue, &self.pre.view, w, h, rgba);
     }
 
+    /// Atualiza o logo/sobreposição a cada quadro (waveform ao vivo). Cria na
+    /// primeira vez ou quando o tamanho muda.
+    pub fn update_overlay_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        if !self.safety.write_overlay(&self.queue, w, h, rgba) {
+            self.safety.set_overlay(&self.device, &self.queue, &self.pre.view, w, h, rgba);
+        }
+    }
+
     /// Tamanho do logo carregado ((0, 0) = nenhum).
     pub fn overlay_size(&self) -> (u32, u32) {
         self.safety.ov_size

@@ -311,6 +311,10 @@ pub struct App {
     map_point: Option<usize>,
     /// Pontos colados ao ponto arrastado (canto 3D: a quina move as três faces).
     map_glue: Vec<(usize, usize)>,
+    /// Waveform do master (Deck Visualizer): só alimentada quando alguém usa.
+    wave: pulso_core::wave::WaveHistory,
+    wave_buf: Vec<u8>,
+    wave_n: u64,
     /// Tema extra do mapping (um por vez, 640×360), criado só quando alguma superfície usa.
     extra: Option<(ThemeId, pulso_render::Renderer)>,
     extra_skip: bool,
@@ -467,6 +471,9 @@ impl App {
             out_cursor: [0.5, 0.5],
             map_point: None,
             map_glue: Vec::new(),
+            wave: Default::default(),
+            wave_buf: Vec::new(),
+            wave_n: 0,
             extra: None,
             extra_skip: false,
             choreo: Default::default(),
@@ -608,6 +615,9 @@ impl App {
         }
         let Some(g) = self.gpu.as_mut() else { return };
         self.overlay_key = key;
+        if o.mode == "onda" {
+            return;
+        }
         let img = match o.mode.as_str() {
             "escudo" => image::load_from_memory(include_bytes!("../assets/icone-256.png")).ok(),
             "png" if !o.png.is_empty() => match image::open(&o.png) {
@@ -2281,6 +2291,13 @@ impl App {
                 // Guard em proteção ou mais: câmeras extras viram o visual final (sem envio extra)
                 let cams_ok = self.guard.level < 2;
                 let mut used: Vec<String> = Vec::new();
+                // waveform do master: só quando alguma superfície mostra
+                if self.p.room.surfaces.iter().any(|s| !s.off && s.source.starts_with("onda:")) {
+                    self.wave.row(&mut self.wave_buf);
+                    self.wave_n += 1;
+                    mapper.set_camera(&g.renderer, pulso_render::mapping::WAVE, pulso_core::wave::LEN as u32, 1, false, self.wave_n, &self.wave_buf);
+                    used.push(pulso_render::mapping::WAVE.to_string());
+                }
                 // coreografia: um ganho por superfície visível que não é máscara
                 let n_img = self.p.room.surfaces.iter().filter(|s| !s.off && !s.mask).count();
                 let music = pulso_core::choreo::MusicIn { kick: self.sig.beat, snare: self.sig.sn, beat: self.beat_n, tension: self.sig.tension, moment: self.director.moment };
@@ -2320,6 +2337,9 @@ impl App {
                             "canto:grade" => Source::Corner(2),
                             "canto:tunel" => Source::Corner(3),
                             "canto:ilusao" => Source::Corner(4),
+                            "onda:rgb" => Source::Wave(0),
+                            "onda:mono" => Source::Wave(1),
+                            "onda:fosforo" => Source::Wave(2),
                             c if c.starts_with("camera:") && cams_ok => {
                                 let name = &c["camera:".len()..];
                                 // a câmera já decodificada pelo app sobe para a placa uma vez por quadro novo
@@ -2420,6 +2440,21 @@ impl App {
         let ms = t_cpu.elapsed().as_secs_f32() * 1000.0;
         self.tele.add("cpu_quadro", ms);
         self.tele.add("intervalo", dt * 1000.0);
+        // sobreposição da gravação/projetor: waveform do master atualizada a cada quadro
+        if self.p.overlay.mode == "onda" {
+            let style = match self.p.overlay.png.as_str() {
+                "mono" => pulso_core::wave::WaveStyle::Mono,
+                "fosforo" => pulso_core::wave::WaveStyle::Fosforo,
+                _ => pulso_core::wave::WaveStyle::Rgb,
+            };
+            let tint = pulso_core::hex_rgb(&self.p.cur.c_h);
+            self.wave.image(512, 96, style, tint, &mut self.wave_buf);
+            g.renderer.update_overlay_rgba(512, 96, &self.wave_buf);
+        }
+        let wave_used = (self.p.room.enabled && self.p.room.surfaces.iter().any(|s| !s.off && s.source.starts_with("onda:"))) || self.p.overlay.mode == "onda";
+        if wave_used {
+            self.wave.push(self.sig.bass, self.sig.mid, self.sig.high, self.sig.beat);
+        }
         let rec_drop_total = self.rec.as_ref().map(|r| r.stats.dropped.load(std::sync::atomic::Ordering::Relaxed) + g.renderer.rec_dropped());
         if let Some(d) = rec_drop_total {
             self.tele.set("rec_descartados_total", d as f64);
